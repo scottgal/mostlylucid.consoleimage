@@ -37,6 +37,14 @@ jobs:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
+    - name: Verify and select published Core tag
+      if: github.event_name == 'workflow_run'
+      env:
+        UPSTREAM_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+        UPSTREAM_REF: ${{ github.event.workflow_run.head_branch }}
+        UPSTREAM_SHA: ${{ github.event.workflow_run.head_sha }}
+      run: bash .github/scripts/checkout-published-core.sh
 
     - uses: actions/setup-dotnet@v6
       with:
@@ -45,7 +53,9 @@ jobs:
     - name: Determine Core version
       id: core_version
       run: |
-        if [ -n "${{ github.event.inputs.core_version }}" ]; then
+        if [ -n "$PUBLISHED_CORE_VERSION" ]; then
+          CORE_VERSION="$PUBLISHED_CORE_VERSION"
+        elif [ -n "${{ github.event.inputs.core_version }}" ]; then
           # Use provided version
           CORE_VERSION="${{ github.event.inputs.core_version }}"
         else

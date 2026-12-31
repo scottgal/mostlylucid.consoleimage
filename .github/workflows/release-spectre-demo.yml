@@ -10,6 +10,9 @@ on:
         description: 'Spectre NuGet package version to use (e.g., 1.0.0)'
         required: true
 
+permissions:
+  contents: read
+
 env:
   DOTNET_VERSION: '11.0.x'
 
