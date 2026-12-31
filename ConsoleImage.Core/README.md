@@ -1,6 +1,6 @@
 # mostlylucid.consoleimage
 
-**Version 2.0** - High-quality ASCII art renderer for .NET 10 using shape-matching algorithm.
+High-quality ASCII art renderer for .NET 11 using shape-matching algorithm.
 
 [![NuGet](https://img.shields.io/nuget/v/mostlylucid.consoleimage.svg)](https://www.nuget.org/packages/mostlylucid.consoleimage/)
 [![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](https://unlicense.org)
@@ -76,10 +76,8 @@ Console.WriteLine(output);
 
 2x4 dots per character cell (8 dots total) for maximum detail. Uses advanced rendering techniques:
 
-- **Atkinson dithering**: Bill Atkinson's algorithm (from MacPaint) produces higher contrast and
-  reduced speckling compared to Floyd-Steinberg - ideal for binary braille output
-- **Otsu's threshold**: Automatic optimal threshold for monochrome mode by maximizing between-class variance
-- **Generous thresholds for color**: Shows most dots (85%) so colors remain visible, only hiding truly dark pixels
+- Serpentine Floyd–Steinberg diffusion preserves regional brightness in single-color mode.
+- Dual mode fits a dot mask and two colors to each cell. Set `UseDualColor = true` and `Gamma = 1f` for the closest color fit.
 - **Color boost**: Automatic 25% saturation and 15% brightness boost to compensate for sparse dot coverage
 - **24-bit color support**: Each braille cell colored by the visible dots
 
@@ -89,8 +87,7 @@ string output = renderer.RenderFile("photo.jpg");
 Console.WriteLine(output);
 ```
 
-Best results with: photographs, animations, and colorful images. Monochrome mode uses Otsu's
-threshold for optimal contrast.
+Best results with: photographs, animations, and colorful images.
 
 ### Matrix Mode (Digital Rain Effect)
 
@@ -103,7 +100,7 @@ dark green trails. Works on both static images and animations.
 var options = new RenderOptions { MaxWidth = 80 };
 var matrixOpts = new MatrixOptions
 {
-    BaseColor = new Rgba32(0, 255, 65, 255),  // Classic green (#00FF41)
+    BaseColor = new OneImage.Rgba32(0, 255, 65, 255),  // Classic green (#00FF41)
     Density = 0.5f,           // Rain density (0.1-2.0)
     SpeedMultiplier = 1.0f,   // Animation speed
     TargetFps = 20,           // Frames per second
@@ -404,7 +401,7 @@ This library implements techniques and algorithms from various sources:
 - **ASCII shape-matching**: Based on [Alex Harri's ASCII rendering approach](https://alexharri.com/blog/ascii-rendering)
 - **Braille autocontrast**: Inspired by [img2braille](https://github.com/TheFel0x/img2braille)
 - **Floyd-Steinberg dithering**: Classic error-diffusion algorithm for smooth gradients (ASCII/ColorBlocks)
-- **Atkinson dithering**: Bill Atkinson's MacPaint algorithm for high-contrast braille output
+- Single-color Braille uses serpentine Floyd–Steinberg diffusion.
 - **Braille Unicode mapping**: Standard Unicode Braille Patterns block (U+2800-U+28FF)
 
 ## License

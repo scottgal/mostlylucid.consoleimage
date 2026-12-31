@@ -17,12 +17,6 @@ models.
 ```bash
 # Install the transcription library
 dotnet add package mostlylucid.consoleimage.transcription
-
-# Install a Whisper runtime for your platform (choose one):
-dotnet add package Whisper.net.AllRuntimes    # All platforms (~400MB)
-dotnet add package Whisper.net.Runtime.Cpu    # CPU only (smaller)
-dotnet add package Whisper.net.Runtime.Cuda   # NVIDIA GPU acceleration
-dotnet add package Whisper.net.Runtime.CoreML # Apple Silicon acceleration
 ```
 
 ## Usage
@@ -30,21 +24,12 @@ dotnet add package Whisper.net.Runtime.CoreML # Apple Silicon acceleration
 ```csharp
 using ConsoleImage.Transcription;
 
-// Create transcriber
-var transcriber = new WhisperTranscriber();
+using var whisper = new WhisperTranscriptionService()
+    .WithModel("base")
+    .WithLanguage("en");
 
-// Transcribe audio file
-var track = await transcriber.TranscribeAsync(
-    "video.mp4",
-    modelSize: "base",  // tiny, base, small, medium, large
-    language: "en",
-    ct: cancellationToken);
-
-// Access subtitles
-foreach (var entry in track.Entries)
-{
-    Console.WriteLine($"[{entry.StartTime} --> {entry.EndTime}] {entry.Text}");
-}
+var result = await whisper.TranscribeFileAsync("video.mp4");
+await VttFormatter.WriteAsync("video.vtt", result.Segments);
 ```
 
 ## CLI Usage
@@ -75,13 +60,13 @@ consoleimage "https://youtu.be/VIDEO_ID" --subs whisper
 | medium | ~5GB  | Slow    | Great    |
 | large  | ~10GB | Slowest | Best     |
 
-Models are downloaded automatically on first use to `~/.cache/whisper/`.
+Models are downloaded automatically on first use.
 
 ## Requirements
 
-- .NET 10.0+
-- Whisper.NET native binaries (included via Whisper.net.AllRuntimes)
-- NAudio for audio processing
+- .NET 11.0+
+- Whisper.net CPU runtime (downloaded on demand or supplied by the host application)
+- Whisper.net for 16 kHz PCM WAV input and FFmpeg for other audio formats
 
 ## License
 

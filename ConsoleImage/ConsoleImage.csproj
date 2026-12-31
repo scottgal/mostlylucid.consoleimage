@@ -2,43 +2,35 @@
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <AssemblyName>consoleimage</AssemblyName>
         <ApplicationIcon>consoleimage.ico</ApplicationIcon>
 
-        <!-- AOT Compilation Support (disabled when bundling Whisper - native lib loading requires JIT) -->
-        <PublishAot Condition="'$(BundleWhisperRuntime)' != 'true'">true</PublishAot>
+        <PublishAot>true</PublishAot>
         <InvariantGlobalization>true</InvariantGlobalization>
         <LongPathAware>true</LongPathAware>
         <OptimizationPreference>Size</OptimizationPreference>
 
-        <!-- Single-file mode when bundling Whisper (non-AOT but still single binary) -->
-        <PublishSingleFile Condition="'$(BundleWhisperRuntime)' == 'true'">true</PublishSingleFile>
-        <SelfContained Condition="'$(BundleWhisperRuntime)' == 'true'">true</SelfContained>
-        <IncludeNativeLibrariesForSelfExtract Condition="'$(BundleWhisperRuntime)' == 'true'">true</IncludeNativeLibrariesForSelfExtract>
-
-        <!-- Additional size optimizations (AOT-only settings are conditional) -->
-        <StripSymbols Condition="'$(BundleWhisperRuntime)' != 'true'">true</StripSymbols>
+        <StripSymbols>true</StripSymbols>
         <DebugType>none</DebugType>
-        <IlcGenerateStackTraceData Condition="'$(BundleWhisperRuntime)' != 'true'">false</IlcGenerateStackTraceData>
-        <IlcFoldIdenticalMethodBodies Condition="'$(BundleWhisperRuntime)' != 'true'">true</IlcFoldIdenticalMethodBodies>
+        <IlcGenerateStackTraceData>false</IlcGenerateStackTraceData>
+        <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
         <UseSystemResourceKeys>true</UseSystemResourceKeys>
         <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
         <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
         <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
         <EventSourceSupport>false</EventSourceSupport>
         <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
-        <StackTraceSupport Condition="'$(BundleWhisperRuntime)' != 'true'">false</StackTraceSupport>
-        <TrimMode Condition="'$(BundleWhisperRuntime)' != 'true'">full</TrimMode>
-        <IlcGenerateMstatFile Condition="'$(BundleWhisperRuntime)' != 'true'">false</IlcGenerateMstatFile>
-        <IlcGenerateDgmlFile Condition="'$(BundleWhisperRuntime)' != 'true'">false</IlcGenerateDgmlFile>
+        <StackTraceSupport>false</StackTraceSupport>
+        <TrimMode>full</TrimMode>
+        <IlcGenerateMstatFile>false</IlcGenerateMstatFile>
+        <IlcGenerateDgmlFile>false</IlcGenerateDgmlFile>
 
         <!-- Suppress expected AOT warnings from dependencies -->
         <!-- IL3000: Whisper.net uses Assembly.Location (we work around via RuntimeOptions.LibraryPath) -->
-        <!-- IL2104: NAudio assemblies aren't fully trim-compatible (works at runtime) -->
-        <NoWarn>$(NoWarn);IL3000;IL2104</NoWarn>
+        <NoWarn>$(NoWarn);IL3000</NoWarn>
     </PropertyGroup>
 
     <!-- Local development: use ProjectReference -->
@@ -54,67 +46,35 @@
         <PackageReference Include="mostlylucid.consoleimage.transcription" Version="$(CorePackageVersion)"/>
     </ItemGroup>
 
-    <!-- Bundle Whisper native runtime for AOT builds when packaging the whisper variant -->
-    <!-- CI passes -p:BundleWhisperRuntime=true for the whisper archive -->
-    <PropertyGroup>
-        <WhisperRuntimeVersion>1.9.1</WhisperRuntimeVersion>
-        <BundleWhisperRuntime Condition="'$(BundleWhisperRuntime)' == ''">false</BundleWhisperRuntime>
-    </PropertyGroup>
-    <!-- Bundle standard Whisper runtime (works on AVX x64 and all ARM64).
-         NoAvx is NOT bundled - if a user has a non-AVX CPU, the app auto-downloads
-         the correct NoAvx variant at runtime via WhisperRuntimeDownloader. -->
+    <!-- Both releases use the same AOT binary. Only ship native assets for the target RID. -->
     <ItemGroup Condition="'$(BundleWhisperRuntime)' == 'true'">
-        <PackageReference Include="Whisper.net.Runtime" Version="$(WhisperRuntimeVersion)"/>
+        <PackageReference Include="Whisper.net.Runtime" Version="1.9.6" GeneratePathProperty="true"
+                          ExcludeAssets="all" PrivateAssets="all"/>
+        <PackageReference Include="Whisper.net.Runtime.NoAvx" Version="1.9.6" GeneratePathProperty="true"
+                          ExcludeAssets="all" PrivateAssets="all"
+                          Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or '$(RuntimeIdentifier)' == 'win-x64'"/>
     </ItemGroup>
 
-    <!-- Copy Whisper native DLLs to publish output -->
-    <!-- Searches multiple NuGet package layouts: build/{rid}/, runtimes/{rid}/native/, runtimes/{rid}/ -->
-    <Target Name="PublishWhisperRuntime" AfterTargets="Publish"
-            Condition="'$(BundleWhisperRuntime)' == 'true' and '$(RuntimeIdentifier)' != ''">
+    <Target Name="PublishWhisperRuntime" AfterTargets="Publish" Condition="'$(BundleWhisperRuntime)' == 'true'">
         <PropertyGroup>
-            <_WhisperRid>$(RuntimeIdentifier)</_WhisperRid>
-            <!-- Whisper.net.Runtime uses 'macos' instead of 'osx' for macOS RIDs -->
-            <_WhisperRid Condition="$(RuntimeIdentifier.StartsWith('osx'))">$(RuntimeIdentifier.Replace('osx','macos'))</_WhisperRid>
+            <_WhisperRid>$(RuntimeIdentifier.Replace('osx-', 'macos-'))</_WhisperRid>
         </PropertyGroup>
         <ItemGroup>
-            <!-- Try all known NuGet package layouts for native libraries -->
-            <_WhisperNativeFiles Include="$(NuGetPackageRoot)whisper.net.runtime\$(WhisperRuntimeVersion)\build\$(_WhisperRid)\*" />
-            <_WhisperNativeFiles Include="$(NuGetPackageRoot)whisper.net.runtime\$(WhisperRuntimeVersion)\build\$(RuntimeIdentifier)\*" />
-            <_WhisperNativeFiles Include="$(NuGetPackageRoot)whisper.net.runtime\$(WhisperRuntimeVersion)\runtimes\$(_WhisperRid)\native\*" />
-            <_WhisperNativeFiles Include="$(NuGetPackageRoot)whisper.net.runtime\$(WhisperRuntimeVersion)\runtimes\$(RuntimeIdentifier)\native\*" />
-            <_WhisperNativeFiles Include="$(NuGetPackageRoot)whisper.net.runtime\$(WhisperRuntimeVersion)\runtimes\$(_WhisperRid)\*" />
-            <_WhisperNativeFiles Include="$(NuGetPackageRoot)whisper.net.runtime\$(WhisperRuntimeVersion)\runtimes\$(RuntimeIdentifier)\*" />
+            <_WhisperFiles Include="$(PkgWhisper_net_Runtime)/build/$(_WhisperRid)/*"/>
+            <_NoAvxFiles Include="$(PkgWhisper_net_Runtime_NoAvx)/build/$(_WhisperRid)/*"
+                         Condition="'$(_WhisperRid)' == 'linux-x64' Or '$(_WhisperRid)' == 'win-x64'"/>
         </ItemGroup>
-        <!-- Deduplicate in case multiple globs match the same files -->
-        <RemoveDuplicates Inputs="@(_WhisperNativeFiles)">
-            <Output TaskParameter="Filtered" ItemName="_WhisperNativeFilesDistinct" />
-        </RemoveDuplicates>
-        <Message Importance="high"
-                 Text="Publishing Whisper native runtime ($(_WhisperRid)): @(_WhisperNativeFilesDistinct->'%(Filename)%(Extension)', ', ')"
-                 Condition="'@(_WhisperNativeFilesDistinct)' != ''" />
-        <Warning Text="No Whisper native files found for $(_WhisperRid) or $(RuntimeIdentifier) in $(NuGetPackageRoot)whisper.net.runtime\$(WhisperRuntimeVersion)\"
-                 Condition="'@(_WhisperNativeFilesDistinct)' == ''" />
-        <Copy SourceFiles="@(_WhisperNativeFilesDistinct)"
-              DestinationFolder="$(PublishDir)"
-              SkipUnchangedFiles="true"
-              Condition="'@(_WhisperNativeFilesDistinct)' != ''" />
-        <!-- Copy to runtimes/{rid}/ for .NET's NativeLibrary resolution -->
-        <Copy SourceFiles="@(_WhisperNativeFilesDistinct)"
-              DestinationFolder="$(PublishDir)runtimes\$(RuntimeIdentifier)"
-              SkipUnchangedFiles="true"
-              Condition="'@(_WhisperNativeFilesDistinct)' != ''" />
-        <!-- Whisper.net uses 'macos' not 'osx' for its platform name in NativeLibraryLoader.
-             Create the macos-{arch} variant so Whisper.net can find the libs. -->
-        <Copy SourceFiles="@(_WhisperNativeFilesDistinct)"
-              DestinationFolder="$(PublishDir)runtimes\$(_WhisperRid)"
-              SkipUnchangedFiles="true"
-              Condition="'@(_WhisperNativeFilesDistinct)' != '' and '$(_WhisperRid)' != '$(RuntimeIdentifier)'" />
+        <Error Condition="'@(_WhisperFiles)' == ''" Text="Missing Whisper runtime for $(_WhisperRid)"/>
+        <Error Condition="('$(_WhisperRid)' == 'linux-x64' Or '$(_WhisperRid)' == 'win-x64') And '@(_NoAvxFiles)' == ''"
+               Text="Missing Whisper NoAvx runtime for $(_WhisperRid)"/>
+        <Copy SourceFiles="@(_WhisperFiles)" DestinationFolder="$(PublishDir)runtimes/$(_WhisperRid)"/>
+        <Copy SourceFiles="@(_NoAvxFiles)" DestinationFolder="$(PublishDir)runtimes/noavx/$(_WhisperRid)"/>
     </Target>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.Extensions.FileSystemGlobbing" Version="10.0.9"/>
-        <PackageReference Include="Spectre.Console" Version="0.57.2"/>
-        <PackageReference Include="System.CommandLine" Version="2.0.9"/>
+        <PackageReference Include="Microsoft.Extensions.FileSystemGlobbing" Version="11.0.1"/>
+        <PackageReference Include="Spectre.Console" Version="0.58.0"/>
+        <PackageReference Include="System.CommandLine" Version="3.0.1"/>
     </ItemGroup>
 
     <ItemGroup>

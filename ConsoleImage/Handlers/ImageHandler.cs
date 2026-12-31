@@ -3,8 +3,7 @@
 using ConsoleImage.Cli.Utilities;
 using ConsoleImage.Core;
 using ConsoleImage.Player;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 using static ConsoleImage.Core.MarkdownRenderer;
 
 namespace ConsoleImage.Cli.Handlers;
@@ -19,68 +18,43 @@ public static class ImageHandler
     /// </summary>
     public static async Task<int> HandleAsync(
         FileInfo input,
-        int? width, int? height, int maxWidth, int maxHeight,
-        float? charAspect, CalibrationSettings? savedCalibration,
+        RenderOptions options, bool noAnimate, bool showInfo,
         bool useBlocks, bool useBraille,
         bool useMatrix, string? matrixColor, bool matrixFullColor,
         float? matrixDensity, float? matrixSpeed, string? matrixAlphabet,
-        bool noColor, int? colorCount, float contrast, float gamma, int loop, float speed,
         FileInfo? outputGif,
         int gifFontSize, float gifScale, int gifColors,
         bool outputAsJson, string? jsonOutputPath,
         bool showStatus,
         string? markdownPath, string? markdownFormatStr,
         bool interlace, int? interlaceFrames, float? interlaceSpread, float? interlaceFps,
-        Core.ColorDepth colorDepth,
-        bool useGreyscaleAnsi,
-        bool noDither,
-        bool useDualColor,
-        string? dualStrategy,
+        int gifFps, double? gifLength, int? gifFrames, int? statusWidth,
         CancellationToken ct)
     {
         ConsoleHelper.EnableAnsiSupport();
 
-        // Determine render mode
-        var renderMode = RenderHelpers.GetRenderMode(useBraille, useBlocks, useMatrix);
-
-        // Get effective aspect ratio
-        var effectiveAspect = RenderHelpers.GetEffectiveAspectRatio(charAspect, savedCalibration, renderMode);
-
-        // Create render options
-        var options = new RenderOptions
-        {
-            Width = width,
-            Height = height,
-            MaxWidth = maxWidth,
-            MaxHeight = maxHeight,
-            CharacterAspectRatio = effectiveAspect,
-            ContrastPower = contrast,
-            Gamma = gamma,
-            UseColor = !noColor,
-            Invert = true,
-            UseParallelProcessing = true,
-            LoopCount = loop,
-            AnimationSpeedMultiplier = speed,
-            ColorCount = colorCount,
-            ColorDepth = colorDepth,
-            UseGreyscaleAnsi = useGreyscaleAnsi,
-            DisableBrailleDithering = noDither,
-            UseDualColor = useDualColor,
-            DualColorStrategy = dualStrategy ?? "value",
-            TerminalBackground = ConsoleHelper.DetectTerminalBackground()
-        };
+        var maxWidth = options.MaxWidth;
+        var maxHeight = options.MaxHeight;
+        var noColor = !options.UseColor;
+        var loop = options.LoopCount;
+        var speed = options.AnimationSpeedMultiplier;
 
         // Check if it's an animated image (GIF, WebP, APNG, etc.) by frame count
         bool isAnimatedGif;
-        using (var probe = Image.Load<Rgba32>(input.FullName))
+        using (var probe = PixelImage.Load(input.FullName))
         {
-            isAnimatedGif = probe.Frames.Count > 1;
+            if (showInfo)
+            {
+                Console.WriteLine($"File: {input.Name}\nResolution: {probe.Width}x{probe.Height}\nFrames: {probe.Frames.Count}");
+                return 0;
+            }
+            isAnimatedGif = !noAnimate && probe.Frames.Count > 1;
         }
 
         if (outputGif != null)
             return await HandleGifOutput(input, options, outputGif, isAnimatedGif,
                 useMatrix, matrixColor, matrixFullColor, matrixDensity, matrixSpeed, matrixAlphabet,
-                useBraille, useBlocks, noColor, maxWidth, showStatus, loop, gifFontSize, gifScale, gifColors, ct);
+                useBraille, useBlocks, noColor, statusWidth ?? maxWidth, showStatus, loop, gifFontSize, gifScale, gifColors, gifFps, gifLength, gifFrames, ct);
 
         if (isAnimatedGif && outputAsJson && !string.IsNullOrEmpty(jsonOutputPath))
             return await HandleJsonOutput(input, options, jsonOutputPath,
@@ -105,7 +79,7 @@ public static class ImageHandler
         bool useMatrix, string? matrixColor, bool matrixFullColor,
         float? matrixDensity, float? matrixSpeed, string? matrixAlphabet,
         bool useBraille, bool useBlocks, bool noColor, int maxWidth, bool showStatus,
-        int loop, int gifFontSize, float gifScale, int gifColors, CancellationToken ct)
+        int loop, int gifFontSize, float gifScale, int gifColors, int gifFps, double? gifLength, int? gifFrames, CancellationToken ct)
     {
         var gifLoopCount = loop != 1 ? loop : 0;
 
@@ -114,6 +88,8 @@ public static class ImageHandler
             FontSize = gifFontSize,
             Scale = gifScale,
             MaxColors = Math.Clamp(gifColors, 16, 256),
+            MaxFrames = gifFrames,
+            MaxLengthSeconds = gifLength,
             LoopCount = gifLoopCount
         };
         using var gifWriter = new GifWriter(gifOptions);
@@ -137,7 +113,7 @@ public static class ImageHandler
             Console.WriteLine($"Rendering image to GIF: {outputGif.FullName}");
             RenderStaticGifFrame(input, options, gifWriter,
                 useMatrix, matrixColor, matrixFullColor, matrixDensity, matrixSpeed, matrixAlphabet,
-                useBraille, useBlocks);
+                useBraille, useBlocks, gifFps, gifLength, gifFrames);
         }
 
         await gifWriter.SaveAsync(outputGif.FullName, ct);
@@ -277,11 +253,14 @@ public static class ImageHandler
         };
     }
 
+    private static int MatrixFrameCount(int fps, double? seconds, int? frames) =>
+        Math.Max(1, Math.Min(frames ?? int.MaxValue, (int)Math.Ceiling((seconds ?? 5) * fps)));
+
     private static void RenderStaticGifFrame(
         FileInfo input, RenderOptions options, GifWriter gifWriter,
         bool useMatrix, string? matrixColor, bool matrixFullColor,
         float? matrixDensity, float? matrixSpeed, string? matrixAlphabet,
-        bool useBraille, bool useBlocks)
+        bool useBraille, bool useBlocks, int gifFps, double? gifLength, int? gifFrames)
     {
         if (useMatrix)
         {
@@ -289,9 +268,10 @@ public static class ImageHandler
             var matrixOpts = RenderHelpers.BuildMatrixOptions(matrixColor, matrixFullColor, matrixDensity, matrixSpeed,
                 matrixAlphabet);
             using var renderer = new MatrixRenderer(options, matrixOpts);
-            using var image = Image.Load<Rgba32>(input.FullName);
+            using var image = PixelImage.Load(input.FullName);
 
-            var frameCount = matrixOpts.TargetFps * 5; // 5 seconds of animation
+            matrixOpts.TargetFps = Math.Max(1, gifFps);
+            var frameCount = MatrixFrameCount(matrixOpts.TargetFps, gifLength, gifFrames);
             var delayMs = 1000 / matrixOpts.TargetFps;
             var frameIndex = 0;
 
@@ -452,7 +432,7 @@ public static class ImageHandler
             var matrixOpts = RenderHelpers.BuildMatrixOptions(matrixColor, matrixFullColor, matrixDensity, matrixSpeed,
                 matrixAlphabet);
             using var renderer = new MatrixRenderer(options, matrixOpts);
-            using var image = Image.Load<Rgba32>(input.FullName);
+            using var image = PixelImage.Load(input.FullName);
 
             // For JSON output, generate a fixed number of frames
             if (outputAsJson && !string.IsNullOrEmpty(jsonOutputPath))
@@ -464,8 +444,8 @@ public static class ImageHandler
                 Console.Error.WriteLine($"Saved {frameCount} Matrix frames to: {jsonOutputPath}");
                 ansiContent = frames.FirstOrDefault()?.Content;
             }
-            // For markdown output, render single frame
-            else if (!string.IsNullOrEmpty(markdownPath))
+            // Pipes and Markdown need a finite snapshot of a still image.
+            else if (Console.IsOutputRedirected || !string.IsNullOrEmpty(markdownPath))
             {
                 var frame = renderer.RenderImage(image);
                 ansiContent = frame.Content;
@@ -496,10 +476,10 @@ public static class ImageHandler
 
             // Interlace mode: generate subframes and play them rapidly
             // EXPERIMENTAL: known issues with black bars / clearing artifacts
-            if (interlace && string.IsNullOrEmpty(markdownPath))
+            if (interlace && !options.UseDualColor && string.IsNullOrEmpty(markdownPath))
             {
                 Console.Error.WriteLine("WARNING: Interlace mode is experimental. Known issues: black bars between frames.");
-                using var image = Image.Load<Rgba32>(input.FullName);
+                using var image = PixelImage.Load(input.FullName);
                 var frames = renderer.RenderInterlaceFrames(image);
                 using var player = new BrailleInterlacePlayer(frames);
                 await player.PlayAsync(ct);
@@ -586,7 +566,7 @@ public static class ImageHandler
             while (!ct.IsCancellationRequested)
             {
                 // Check for space to pause/resume at batch boundary
-                while (Console.KeyAvailable)
+                while (!Console.IsInputRedirected && Console.KeyAvailable)
                 {
                     var key = Console.ReadKey(true);
                     if (key.Key == ConsoleKey.Spacebar)
@@ -607,7 +587,7 @@ public static class ImageHandler
                     if (ct.IsCancellationRequested) break;
 
                     // Check for pause during batch
-                    while (Console.KeyAvailable)
+                    while (!Console.IsInputRedirected && Console.KeyAvailable)
                     {
                         var key = Console.ReadKey(true);
                         if (key.Key == ConsoleKey.Spacebar)
@@ -651,7 +631,7 @@ public static class ImageHandler
     ///     Space to pause, Q/Escape to quit.
     /// </summary>
     private static async Task PlayMatrixContinuousAsync(
-        MatrixRenderer renderer, MatrixOptions matrixOpts, Image<Rgba32> image, int loop, float speed,
+        MatrixRenderer renderer, MatrixOptions matrixOpts, PixelImage image, int loop, float speed,
         CancellationToken ct)
     {
         var delayMs = (int)(1000.0 / matrixOpts.TargetFps / speed);
@@ -680,7 +660,7 @@ public static class ImageHandler
     /// </summary>
     public static async Task<int> HandlePureMatrixGifAsync(
         RenderOptions options, MatrixOptions matrixOpts, FileInfo outputGif,
-        int gifFontSize, float gifScale, int gifColors, int loop, CancellationToken ct)
+        int gifFontSize, float gifScale, int gifColors, int loop, int gifFps, double? gifLength, int? gifFrames, CancellationToken ct)
     {
         Console.WriteLine($"Rendering pure Matrix rain to GIF: {outputGif.FullName}");
 
@@ -690,12 +670,15 @@ public static class ImageHandler
             FontSize = gifFontSize,
             Scale = gifScale,
             MaxColors = Math.Clamp(gifColors, 16, 256),
+            MaxFrames = gifFrames,
+            MaxLengthSeconds = gifLength,
             LoopCount = gifLoopCount
         };
         using var gifWriter = new GifWriter(gifOptions);
         using var renderer = new MatrixRenderer(options, matrixOpts);
 
-        var frameCount = matrixOpts.TargetFps * 5; // 5 seconds of animation
+        matrixOpts.TargetFps = Math.Max(1, gifFps);
+        var frameCount = MatrixFrameCount(matrixOpts.TargetFps, gifLength, gifFrames);
         var delayMs = 1000 / matrixOpts.TargetFps;
         var frameIndex = 0;
 

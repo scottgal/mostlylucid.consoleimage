@@ -23,6 +23,9 @@ public class WhisperModelDownloader
     {
         get
         {
+            var custom = Environment.GetEnvironmentVariable("CONSOLEIMAGE_WHISPER_CACHE");
+            if (!string.IsNullOrWhiteSpace(custom)) return Path.GetFullPath(custom);
+
             // Try platform-specific app data first
             var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!string.IsNullOrEmpty(appData))
@@ -45,7 +48,7 @@ public class WhisperModelDownloader
     {
         var fileName = GetModelFileName(modelSize, language);
         var modelPath = Path.Combine(CacheDirectory, fileName);
-        return File.Exists(modelPath);
+        return IsValidModel(modelPath);
     }
 
     /// <summary>
@@ -68,7 +71,7 @@ public class WhisperModelDownloader
         var fileName = GetModelFileName(modelSize, language);
         var modelPath = Path.Combine(CacheDirectory, fileName);
 
-        if (File.Exists(modelPath))
+        if (IsValidModel(modelPath))
         {
             progress?.Report((0, 0, $"Model already cached: {fileName}"));
             return modelPath;
@@ -79,11 +82,21 @@ public class WhisperModelDownloader
         var url = GetModelUrl(modelSize, language);
         var sizeMb = GetModelSizeMB(modelSize);
 
-        progress?.Report((0, sizeMb * 1024 * 1024, $"Downloading {modelSize} model (~{sizeMb}MB)..."));
+        progress?.Report((0, sizeMb * 1024L * 1024, $"Downloading {modelSize} model (~{sizeMb}MB)..."));
 
         await DownloadFileAsync(url, modelPath, progress, ct);
 
         return modelPath;
+    }
+
+    // All supported ggml models are at least 70 MiB. Reject truncated downloads
+    // and HTTP error pages before passing untrusted lengths to the native parser.
+    private static bool IsValidModel(string path)
+    {
+        if (!File.Exists(path)) return false;
+        using var file = File.OpenRead(path);
+        Span<byte> magic = stackalloc byte[4];
+        return file.Length >= 70L * 1024 * 1024 && file.Read(magic) == 4 && magic.SequenceEqual("lmgg"u8);
     }
 
     private static async Task DownloadFileAsync(
@@ -92,7 +105,7 @@ public class WhisperModelDownloader
         IProgress<(long downloaded, long total, string status)>? progress,
         CancellationToken ct)
     {
-        var tempPath = localPath + ".tmp";
+        var tempPath = localPath + $".{Guid.NewGuid():N}.tmp";
 
         try
         {
@@ -125,34 +138,15 @@ public class WhisperModelDownloader
                     }
                 }
 
+                if (totalRead == 0 || (totalBytes > 0 && totalRead != totalBytes))
+                    throw new InvalidDataException("Incomplete Whisper model download.");
                 progress?.Report((totalRead, totalBytes, "Download complete"));
                 // File stream is closed here when exiting the block
             }
 
-            // Small delay to ensure file system catches up (Windows issue)
-            await Task.Delay(100, ct);
-
-            // Rename after successful download
-            progress?.Report((0, 0, "Moving to cache..."));
-            try
-            {
-                // If target exists, try to delete it first
-                if (File.Exists(localPath))
-                    try
-                    {
-                        File.Delete(localPath);
-                    }
-                    catch (Exception delEx)
-                    {
-                        throw new IOException($"Cannot delete existing model file {localPath}: {delEx.Message}", delEx);
-                    }
-
-                File.Move(tempPath, localPath);
-            }
-            catch (Exception moveEx)
-            {
-                throw new IOException($"Failed to move model from {tempPath} to {localPath}: {moveEx.Message}", moveEx);
-            }
+            ct.ThrowIfCancellationRequested();
+            if (!IsValidModel(tempPath)) throw new InvalidDataException("Invalid or incomplete Whisper model.");
+            File.Move(tempPath, localPath, overwrite: true);
         }
         catch
         {
@@ -172,6 +166,7 @@ public class WhisperModelDownloader
     private static string GetModelFileName(string modelSize, string language)
     {
         var size = modelSize.ToLowerInvariant();
+        if (size is "turbo" or "large-v3-turbo") return "ggml-large-v3-turbo.bin";
         var lang = language.ToLowerInvariant();
 
         // English-specific models are smaller and faster
@@ -208,6 +203,7 @@ public class WhisperModelDownloader
             "small" => 466,
             "medium" => 1530,
             "large" => 3090,
+            "turbo" or "large-v3-turbo" => 1620,
             _ => 142
         };
     }

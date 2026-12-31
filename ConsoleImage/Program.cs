@@ -25,10 +25,43 @@ if (args.Length == 1 && args[0] == "--ee")
     return 0;
 }
 
-// No arguments: show help and prompt for input
+// Read managed metadata even for a single-file NativeAOT executable. Keep the
+// commit suffix available from System.CommandLine's built-in --version option.
+static string DisplayVersion()
+{
+    var assembly = Assembly.GetExecutingAssembly();
+    var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+    return version?.Split('+')[0] ?? assembly.GetName().Version?.ToString(3) ?? "unknown";
+}
+
+// Keep the interactive prompt and short help independent of the full option list.
 if (args.Length == 0)
 {
-    ShowHelpAndPrompt();
+    Console.WriteLine($"ConsoleImage {DisplayVersion()}    consoleimage <file or URL> [options]");
+    Console.WriteLine("  -a ASCII   -b Blocks   -B Braille (default)   -M Matrix");
+    Console.WriteLine("  consoleimage --help for common options, consoleimage man for all options");
+    if (Console.IsInputRedirected) return 0;
+    Console.Write("File or URL (Enter to quit): ");
+    var input = Console.ReadLine();
+    if (string.IsNullOrWhiteSpace(input)) return 0;
+    args = ["--", input];
+}
+
+if (args is ["--help" or "-?" or "/?" or "-h"])
+{
+    Console.WriteLine($"""
+        ConsoleImage {DisplayVersion()}    consoleimage <file or URL> [options]
+
+          -B, --braille    Color Braille (default)    --dual    Two-color Braille
+          -a, --ascii      ASCII art                  --mono    Plain Braille
+          -b, --blocks     Color blocks               -M        Matrix rain
+          -w, --width N    Width in columns           -h N      Height in rows
+          --subs SOURCE    auto, whisper or a subtitle file
+          -o, --output FILE    Save a GIF or .cidz document
+
+        Try  consoleimage movie.mp4 --dual -w 100
+        Run  consoleimage man  for all options, or  consoleimage tools  to check setup.
+        """);
     return 0;
 }
 
@@ -37,7 +70,9 @@ var savedCalibration = CalibrationHelper.Load();
 
 // Create CLI options and root command
 var cliOptions = new CliOptions();
-var rootCommand = new RootCommand("Render images, GIFs, videos, and documents as ASCII art");
+var rootCommand = new RootCommand($"ConsoleImage {DisplayVersion()} renders images, GIFs, videos and documents.");
+// -h takes a height. A standalone -h is handled above for convenience.
+rootCommand.Options.OfType<System.CommandLine.Help.HelpOption>().Single().Aliases.Remove("-h");
 cliOptions.AddToCommand(rootCommand);
 
 // Add transcribe subcommand: consoleimage transcribe <input> -o output.vtt
@@ -55,6 +90,43 @@ rootCommand.Subcommands.Add(configCommand);
 // Add plex subcommand: consoleimage plex [query] / plex login / plex play <id>
 var plexCommand = CreatePlexSubcommand();
 rootCommand.Subcommands.Add(plexCommand);
+
+var manual = new Command("man", "Show all rendering, playback and export options");
+var roff = new Option<bool>("--roff") { Description = "Generate a Unix manual page" };
+manual.Options.Add(roff);
+manual.SetAction(result =>
+{
+    if (!result.GetValue(roff)) return rootCommand.Parse(["--help"]).Invoke();
+
+    static string Escape(string text) => text.Replace("\\", @"\e").Replace("-", @"\-");
+    Console.WriteLine($"""
+        .TH CONSOLEIMAGE 1 "{DateTime.UtcNow:yyyy-MM-dd}" "ConsoleImage {DisplayVersion()}"
+        .SH NAME
+        consoleimage \- render images, videos and documents in a terminal
+        .SH SYNOPSIS
+        .B consoleimage
+        .I file-or-URL
+        [options]
+        .SH EXAMPLES
+        .nf
+        consoleimage photo.jpg
+        consoleimage movie.mp4 --dual -w 100
+        consoleimage movie.mp4 --subs whisper
+        .fi
+        .SH COMMANDS
+        """);
+    foreach (var command in rootCommand.Subcommands)
+        Console.WriteLine($".TP\n.B {command.Name}\n{command.Description}");
+    Console.WriteLine(".SH OPTIONS");
+    foreach (var option in rootCommand.Options.Where(o => !o.Hidden))
+    {
+        var names = string.Join(", ", option.Aliases.Append(option.Name));
+        var value = option.Arity.MaximumNumberOfValues > 0 ? " <value>" : "";
+        Console.WriteLine($".TP\n.B {Escape(names)}{value}\n{Escape(option.Description ?? "")}");
+    }
+    return 0;
+});
+rootCommand.Subcommands.Add(manual);
 
 rootCommand.SetAction(async (parseResult, cancellationToken) =>
 {
@@ -83,12 +155,17 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
     template = TemplateHelper.Merge(defaults, template);
 
     // Parse all option values
+    // Command-line values take priority over templates, then parser defaults.
+    T Setting<T>(Option<T> option, T? saved) where T : struct =>
+        parseResult.GetResult(option) is { Implicit: false } || saved == null
+            ? parseResult.GetValue(option) : saved.Value;
+
     var inputPath = parseResult.GetValue(cliOptions.Input);
     var input = !string.IsNullOrEmpty(inputPath) ? new FileInfo(inputPath) : null;
     var width = parseResult.GetValue(cliOptions.Width) ?? template?.Width;
     var height = parseResult.GetValue(cliOptions.Height) ?? template?.Height;
-    var maxWidth = template?.MaxWidth ?? parseResult.GetValue(cliOptions.MaxWidth);
-    var maxHeight = template?.MaxHeight ?? parseResult.GetValue(cliOptions.MaxHeight);
+    var maxWidth = Setting(cliOptions.MaxWidth, template?.MaxWidth);
+    var maxHeight = Setting(cliOptions.MaxHeight, template?.MaxHeight);
     // Parse time options (supports: seconds, mm:ss, hh:mm:ss, or -sm/-em/-dm for decimal minutes)
     var startStr = parseResult.GetValue(cliOptions.Start);
     var endStr = parseResult.GetValue(cliOptions.End);
@@ -114,11 +191,11 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
         return 1;
     }
 
-    var speed = template?.Speed ?? parseResult.GetValue(cliOptions.Speed);
-    var loop = template?.Loop ?? parseResult.GetValue(cliOptions.Loop);
+    var speed = Setting(cliOptions.Speed, template?.Speed);
+    var loop = Setting(cliOptions.Loop, template?.Loop);
     var noAnimate = parseResult.GetValue(cliOptions.NoAnimate);
     var fps = parseResult.GetValue(cliOptions.Fps) ?? template?.Fps;
-    var frameStep = parseResult.GetValue(cliOptions.FrameStep) ?? template?.FrameStep ?? "1";
+    var frameStep = (parseResult.GetResult(cliOptions.FrameStep) is { Implicit: false } ? null : template?.FrameStep) ?? parseResult.GetValue(cliOptions.FrameStep) ?? "1";
 
     // --no-animate: show first frame only
     if (noAnimate)
@@ -128,12 +205,15 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
     }
 
     var sampling = parseResult.GetValue(cliOptions.Sampling) ?? template?.Sampling;
-    var sceneThreshold = template?.SceneThreshold ?? parseResult.GetValue(cliOptions.SceneThreshold);
-    var useAsciiOpt = parseResult.GetValue(cliOptions.Ascii) || (template?.Ascii ?? false);
-    var useBlocksOpt = parseResult.GetValue(cliOptions.Blocks) || (template?.Blocks ?? false);
-    var useBrailleOpt = parseResult.GetValue(cliOptions.Braille) || (template?.Braille ?? false);
-    var useMatrixOpt = parseResult.GetValue(cliOptions.Matrix) || (template?.Matrix ?? false);
-    var useMonochromeOpt = parseResult.GetValue(cliOptions.Monochrome) || (template?.Monochrome ?? false);
+    var sceneThreshold = Setting(cliOptions.SceneThreshold, template?.SceneThreshold);
+    var explicitMode = parseResult.GetResult(cliOptions.Braille) is { Implicit: false } ||
+                       parseResult.GetValue(cliOptions.Ascii) || parseResult.GetValue(cliOptions.Blocks) ||
+                       parseResult.GetValue(cliOptions.Matrix) || parseResult.GetValue(cliOptions.Monochrome);
+    var useAsciiOpt = parseResult.GetValue(cliOptions.Ascii) || (!explicitMode && template?.Ascii == true);
+    var useBlocksOpt = parseResult.GetValue(cliOptions.Blocks) || (!explicitMode && template?.Blocks == true);
+
+    var useMatrixOpt = parseResult.GetValue(cliOptions.Matrix) || (!explicitMode && template?.Matrix == true);
+    var useMonochromeOpt = parseResult.GetValue(cliOptions.Monochrome) || (!explicitMode && template?.Monochrome == true);
     var modeOpt = parseResult.GetValue(cliOptions.Mode);
     var noColor = parseResult.GetValue(cliOptions.NoColor) || (template?.NoColor ?? false);
 
@@ -150,9 +230,11 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
         // Monochrome mode = braille + no-color
         if (modeLower == "mono" || modeLower == "monochrome")
             noColor = true;
-        // Unknown modes fall back to braille
         if (!useAscii && !useBlocks && !useBraille && !useMatrix)
-            useBraille = true;
+        {
+            Console.Error.WriteLine($"Unknown mode '{modeOpt}'. Choose ascii, blocks, braille, mono or matrix.");
+            return 1;
+        }
     }
     else
     {
@@ -206,12 +288,12 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
     var dualStrategy = parseResult.GetValue(cliOptions.DualStrategy) ?? "value";
 
     var colorCount = parseResult.GetValue(cliOptions.Colors) ?? template?.Colors;
-    var contrast = template?.Contrast ?? parseResult.GetValue(cliOptions.Contrast);
+    var contrast = Setting(cliOptions.Contrast, template?.Contrast);
     var gamma = parseResult.GetValue(cliOptions.Gamma) ?? template?.Gamma;
     var charAspect = parseResult.GetValue(cliOptions.CharAspect) ?? template?.CharAspect;
     var charset = parseResult.GetValue(cliOptions.Charset) ?? template?.Charset;
     var preset = parseResult.GetValue(cliOptions.Preset) ?? template?.Preset;
-    var buffer = template?.Buffer ?? parseResult.GetValue(cliOptions.Buffer);
+    var buffer = Setting(cliOptions.Buffer, template?.Buffer);
     var noHwAccel = parseResult.GetValue(cliOptions.NoHwAccel) || (template?.NoHwAccel ?? false);
     var noAltScreen = parseResult.GetValue(cliOptions.NoAltScreen) || (template?.NoAltScreen ?? false);
     var ffmpegPath = parseResult.GetValue(cliOptions.FfmpegPath);
@@ -220,10 +302,10 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
     var saveCalibrationOpt = parseResult.GetValue(cliOptions.SaveCalibration);
     var showStatus = parseResult.GetValue(cliOptions.Status) || (template?.ShowStatus ?? false);
     var statusWidth = parseResult.GetValue(cliOptions.StatusWidth) ?? template?.StatusWidth;
-    var gifFontSize = template?.GifFontSize ?? parseResult.GetValue(cliOptions.GifFontSize);
-    var gifScale = template?.GifScale ?? parseResult.GetValue(cliOptions.GifScale);
+    var gifFontSize = Setting(cliOptions.GifFontSize, template?.GifFontSize);
+    var gifScale = Setting(cliOptions.GifScale, template?.GifScale);
     var gifColors = colorCount ?? template?.GifColors ?? 64;
-    var gifFps = parseResult.GetValue(cliOptions.GifFps);
+    var gifFps = Setting(cliOptions.GifFps, template?.GifFps);
     var gifLength = parseResult.GetValue(cliOptions.GifLength);
     var gifFrames = parseResult.GetValue(cliOptions.GifFrames);
     var gifWidth = parseResult.GetValue(cliOptions.GifWidth);
@@ -254,8 +336,8 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
 
     // Subtitle options - unified: auto|off|<path>|yt|whisper|whisper+diarize
     var subsValue = parseResult.GetValue(cliOptions.Subs) ?? template?.Subs;
-    var subtitleLang = template?.SubtitleLang ?? parseResult.GetValue(cliOptions.SubtitleLang);
-    var whisperModel = parseResult.GetValue(cliOptions.WhisperModel) ?? template?.WhisperModel;
+    var subtitleLang = (parseResult.GetResult(cliOptions.SubtitleLang) is { Implicit: false } ? null : template?.SubtitleLang) ?? parseResult.GetValue(cliOptions.SubtitleLang);
+    var whisperModel = (parseResult.GetResult(cliOptions.WhisperModel) is { Implicit: false } ? null : template?.WhisperModel) ?? parseResult.GetValue(cliOptions.WhisperModel);
     var whisperThreads = parseResult.GetValue(cliOptions.WhisperThreads);
     var transcriptOnly = parseResult.GetValue(cliOptions.Transcript);
     var forceSubs = parseResult.GetValue(cliOptions.ForceSubs);
@@ -267,7 +349,7 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
         subsValue = "auto";
     var cookiesFromBrowser = parseResult.GetValue(cliOptions.CookiesFromBrowser);
     var cookiesFile = parseResult.GetValue(cliOptions.CookiesFile);
-    var cacheVideo = parseResult.GetValue(cliOptions.CacheVideo);
+    var cacheVideo = parseResult.GetResult(cliOptions.CacheVideo) is { Implicit: false } && parseResult.GetValue(cliOptions.CacheVideo);
     var noCacheVideo = parseResult.GetValue(cliOptions.NoCacheVideo);
     var noWrite = parseResult.GetValue(cliOptions.NoWrite);
 
@@ -300,21 +382,30 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
     }
 
     // Slideshow mode
-    var slideDelay = template?.SlideDelay ?? parseResult.GetValue(cliOptions.SlideDelay);
+    var slideDelay = Setting(cliOptions.SlideDelay, template?.SlideDelay);
     var shuffle = parseResult.GetValue(cliOptions.Shuffle) || (template?.Shuffle ?? false);
     var recursive = parseResult.GetValue(cliOptions.Recursive) || (template?.Recursive ?? false);
-    var sortBy = parseResult.GetValue(cliOptions.SortBy) ?? template?.SortBy;
+    var sortBy = (parseResult.GetResult(cliOptions.SortBy) is { Implicit: false } ? null : template?.SortBy) ?? parseResult.GetValue(cliOptions.SortBy);
     var sortDescOpt = parseResult.GetValue(cliOptions.SortDesc) || (template?.SortDesc ?? false);
     var sortAscOpt = parseResult.GetValue(cliOptions.SortAsc);
     // --asc overrides --desc (default is descending/newest first)
     var sortDesc = sortAscOpt ? false : sortDescOpt;
-    var videoPreview = template?.VideoPreview ?? parseResult.GetValue(cliOptions.VideoPreview);
+    var videoPreview = Setting(cliOptions.VideoPreview, template?.VideoPreview);
     var gifLoop = parseResult.GetValue(cliOptions.GifLoop) || (template?.GifLoop ?? false);
     var hideSlideInfo = parseResult.GetValue(cliOptions.HideSlideInfo) || (template?.HideSlideInfo ?? false);
 
     // Parse unified output option - auto-detect format from extension
     var (outputAsJson, outputAsCompressed, jsonOutputPath, gifOutputPath) =
-        ParseOutputOption(output);
+        rawMode && output != null && !output.StartsWith("gif:", StringComparison.OrdinalIgnoreCase)
+            ? (false, false, null, output)
+            : ParseOutputOption(transcriptOnly ? null : output);
+    if (jsonOutput && output == null && !transcriptOnly) outputAsJson = true;
+    if (gifOutputPath != null)
+    {
+        width = gifWidth ?? width;
+        height = gifHeight ?? height;
+        if (parseResult.GetResult(cliOptions.GifFps) is { Implicit: false }) fps = gifFps;
+    }
 
     var outputGif = !string.IsNullOrEmpty(gifOutputPath) ? new FileInfo(gifOutputPath) : null;
 
@@ -413,7 +504,10 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
             false); // Start in aspect ratio mode by default
 
     // Compute effective gamma from explicit value or saved calibration
-    var effectiveGamma = RenderHelpers.GetEffectiveGamma(gamma, savedCalibration, renderMode);
+    // Dual cells fill the background, so they do not need the sparse-dot brightness boost.
+    var effectiveGamma = useDualColor && useBraille && !noColor
+        ? gamma ?? 1f
+        : RenderHelpers.GetEffectiveGamma(gamma, savedCalibration, renderMode);
 
     // Input required for non-calibration modes (except Matrix mode which can run standalone)
     if (string.IsNullOrEmpty(inputPath))
@@ -438,7 +532,7 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
             if (outputGif != null)
                 return await ImageHandler.HandlePureMatrixGifAsync(
                     pureRainOptions, matrixOpts, outputGif,
-                    gifFontSize, gifScale, gifColors, loop, cancellationToken);
+                    gifFontSize, gifScale, gifColors, loop, gifFps, gifLength, gifFrames, cancellationToken);
 
             // Pure Matrix to console display (space to pause)
             await ImageHandler.PlayPureMatrixAsync(pureRainOptions, matrixOpts, loop, speed, cancellationToken);
@@ -509,7 +603,14 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
     var isYouTube = YtdlpProvider.IsYouTubeUrl(inputPath);
     var isUrl = isYouTube || UrlHelper.IsUrl(inputPath);
     string inputFullPath;
+    string? youtubeAudioUrl = null;
     string? tempFile = null;
+
+    var (requestedSource, _, requestedDiarize) = ParseSubsOption(subsValue ?? (transcriptOnly ? "auto" : null));
+    var language = subtitleLang ?? "en";
+    var model = whisperModel ?? "base";
+    string? whisperCache = null;
+    SubtitleTrack? cachedWhisper = null;
 
     if (isYouTube)
     {
@@ -518,12 +619,26 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
 
         // Extract video ID for caching — checked BEFORE extraction so cached videos
         // start instantly without paying the ~15s yt-dlp page fetch.
-        var videoId = ExtractYouTubeVideoId(inputPath);
-        var cachedVideoPath = videoId != null ? SubtitleResolver.GetCachedVideoPath(videoId) : null;
-        var cacheHit = !noCacheVideo && cachedVideoPath != null && SubtitleResolver.IsVideoCached(videoId!);
+        var videoId = YtdlpProvider.ExtractVideoId(inputPath);
+        var cachedVideoPath = !noCacheVideo && videoId != null ? SubtitleResolver.GetCachedVideoPath(videoId) : null;
+        var cacheHit = cachedVideoPath != null && SubtitleResolver.IsVideoCached(videoId!);
+        var captionPath = !noCacheVideo && videoId != null ? TranscriptCache.CaptionPath(videoId, language) : null;
+        var wantsCaptions = requestedSource is "auto" or "yt";
+        var captions = wantsCaptions && !forceSubs ? await TranscriptCache.ReadAsync(captionPath, cancellationToken) : null;
+        if (captions != null) Console.Error.WriteLine("Using cached YouTube captions.");
+        if (!noCacheVideo && requestedSource is "auto" or "whisper")
+        {
+            whisperCache = TranscriptCache.WhisperPath(inputPath, model, language, enhanceAudio, requestedDiarize,
+                start, duration);
+            if (!forceSubs)
+                cachedWhisper = await TranscriptCache.ReadWhisperAsync(whisperCache, inputPath, model, language,
+                    enhanceAudio, requestedDiarize, start, duration, cancellationToken);
+        }
 
-        // Check if yt-dlp is available, offer to download if not
-        if (!cacheHit && !YtdlpProvider.IsAvailable(ytdlpPath))
+        // A transcript hit must not require yt-dlp, FFmpeg, a model, or even a network connection.
+        var needsMedia = !cacheHit && (!transcriptOnly || (captions == null && cachedWhisper == null));
+        var needsCaptions = wantsCaptions && captions == null && cachedWhisper == null;
+        if ((needsMedia || needsCaptions) && !YtdlpProvider.IsAvailable(ytdlpPath))
         {
             var (needsDownload, statusMsg, downloadUrl) = YtdlpProvider.GetDownloadStatus();
 
@@ -583,7 +698,92 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
             }
         }
 
-        if (cacheHit)
+        if (needsCaptions)
+        {
+            Console.Error.Write($"Checking for YouTube subtitles ({language})... ");
+            var downloaded = await YtdlpProvider.DownloadSubtitlesAsync(inputPath,
+                Path.Combine(Path.GetTempPath(), "consoleimage_subs"), language, ytdlpPath,
+                cookiesFromBrowser, cookiesFile, cancellationToken);
+            if (downloaded != null)
+            {
+                captions = await SubtitleParser.ParseAsync(downloaded, cancellationToken);
+                await TranscriptCache.SaveAsync(captionPath, TranscriptCache.Segments(captions), false, cancellationToken);
+            }
+            Console.Error.WriteLine(captions == null ? "not available." : "found!");
+        }
+        if (wantsCaptions)
+        {
+            if (captions != null && transcriptOnly)
+            {
+                var track = captions;
+                var effectiveStart = TimeSpan.FromSeconds(start ?? 0);
+                var effectiveEnd = duration.HasValue
+                    ? effectiveStart + TimeSpan.FromSeconds(duration.Value)
+                    : TimeSpan.MaxValue;
+
+                var selected = new List<TranscriptSegment>();
+                foreach (var entry in track.Entries)
+                {
+                    // Filter by time range if specified
+                    if (entry.EndTime < effectiveStart)
+                        continue; // Subtitle ends before our start time
+                    if (entry.StartTime > effectiveEnd)
+                        break; // Subtitle starts after our end time (sorted list, so we can stop)
+
+                    var displayStart = entry.StartTime < effectiveStart ? effectiveStart : entry.StartTime;
+                    var displayEnd = entry.EndTime > effectiveEnd ? effectiveEnd : entry.EndTime;
+
+                    if (displayEnd <= displayStart) continue;
+                    selected.Add(new TranscriptSegment
+                    {
+                        StartSeconds = displayStart.TotalSeconds, EndSeconds = displayEnd.TotalSeconds,
+                        Text = entry.Text.Trim()
+                    });
+                    var startTime = FormatTranscriptTime(displayStart);
+                    var endTime = FormatTranscriptTime(displayEnd);
+                    Console.WriteLine($"[{startTime} --> {endTime}] {entry.Text.Trim()}");
+                }
+
+                // Save to output file if specified
+                if (!string.IsNullOrEmpty(output))
+                {
+                    if (output.EndsWith(".vtt", StringComparison.OrdinalIgnoreCase))
+                        await VttFormatter.WriteAsync(output, selected, false, cancellationToken);
+                    else
+                        await SrtFormatter.WriteAsync(output, selected, false, cancellationToken);
+                    Console.Error.WriteLine($"Saved: {output}");
+                }
+
+                return 0;
+            }
+
+            if (captions == null && requestedSource == "yt")
+            {
+                Console.Error.WriteLine("YouTube subtitles not found. Use --subs whisper to generate with Whisper.");
+                return 1;
+            }
+            subsValue = captions?.SourceFile ?? "whisper";
+        }
+
+        var ytMaxHeight = useBraille ? 480 : 360;
+        if (!cacheHit && cacheVideo && cachedVideoPath != null && (!transcriptOnly || cachedWhisper == null))
+        {
+            Console.Error.WriteLine("Downloading YouTube video to cache...");
+            SubtitleResolver.EnsureVideoCacheSpace();
+            cacheHit = await YtdlpProvider.DownloadVideoAsync(inputPath, cachedVideoPath, ytMaxHeight,
+                null, cookiesFromBrowser, cookiesFile, cancellationToken, ytdlpPath);
+            if (!cacheHit)
+            {
+                Console.Error.WriteLine("Could not cache the video. Retry or use --no-cache to stream.");
+                return 1;
+            }
+        }
+        if (transcriptOnly && cachedWhisper != null)
+        {
+            inputFullPath = inputPath;
+            input = new FileInfo("youtube.mp4");
+        }
+        else if (cacheHit)
         {
             // Cache exists - use it for instant playback (zero bandwidth, no yt-dlp run)
             Console.Error.WriteLine("  Using cached video (instant start)");
@@ -595,7 +795,6 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
             Console.Error.Write("Extracting video stream URL... ");
 
             // For ASCII rendering, we don't need high resolution - 480p is plenty
-            var ytMaxHeight = useBraille ? 480 : 360;
             // Pass start time to yt-dlp so it can use download-sections for efficient seeking
             var streamInfo = await YtdlpProvider.GetStreamInfoAsync(inputPath, ytdlpPath, ytMaxHeight, start,
                 cookiesFromBrowser, cookiesFile, cancellationToken);
@@ -612,62 +811,19 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
 
             // Stream directly for fast start
             inputFullPath = streamInfo.VideoUrl;
+            youtubeAudioUrl = streamInfo.AudioUrl;
             input = new FileInfo("youtube.mp4");
 
             // Start background download for future replays (unless --no-cache)
-            if (!noCacheVideo && cachedVideoPath != null)
+            if (!transcriptOnly && !noCacheVideo && cachedVideoPath != null)
             {
                 Console.Error.WriteLine("  Streaming (caching in background for next time)");
 
                 // Ensure cache has space
                 SubtitleResolver.EnsureVideoCacheSpace();
 
-                // Start background download - don't block playback
-                var downloadUrl = inputPath; // Original YouTube URL
-                var downloadPath = cachedVideoPath;
-                var downloadHeight = ytMaxHeight;
-                var dlCookiesBrowser = cookiesFromBrowser;
-                var dlCookiesFile = cookiesFile;
-
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await YtdlpProvider.DownloadVideoAsync(
-                            downloadUrl, downloadPath, downloadHeight,
-                            null, // No progress output during playback
-                            dlCookiesBrowser, dlCookiesFile,
-                            CancellationToken.None); // Don't cancel on playback stop
-                    }
-                    catch
-                    {
-                        // Silently ignore background download failures
-                    }
-                });
-            }
-        }
-
-        // Download YouTube subtitles if requested (--subs auto, yt, or whisper)
-        var (ytSubSource, _, _) = ParseSubsOption(subsValue);
-        if (ytSubSource is "auto" or "yt")
-        {
-            Console.Error.Write($"Downloading subtitles ({subtitleLang})... ");
-            var tempDir = Path.Combine(Path.GetTempPath(), "consoleimage_subs");
-            var srtPath = await YtdlpProvider.DownloadSubtitlesAsync(
-                inputPath, tempDir, subtitleLang, ytdlpPath, cookiesFromBrowser, cookiesFile, cancellationToken);
-
-            if (!string.IsNullOrEmpty(srtPath))
-            {
-                Console.Error.WriteLine("done.");
-                // Override subsValue to use the downloaded file
-                subsValue = srtPath;
-            }
-            else
-            {
-                Console.Error.WriteLine("not available.");
-                // If auto mode and YT subs not available, fall back to whisper
-                if (ytSubSource == "auto")
-                    subsValue = "whisper";
+                YtdlpProvider.StartCacheDownload(inputPath, cachedVideoPath, ytMaxHeight,
+                    cookiesFromBrowser, cookiesFile, ytdlpPath);
             }
         }
     }
@@ -726,79 +882,33 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
         input = new FileInfo(inputFullPath);
     }
 
+    if (!isUrl && !noCacheVideo)
+    {
+        whisperCache = TranscriptCache.WhisperPath(inputFullPath, model, language, enhanceAudio, requestedDiarize,
+            start, duration);
+        if (!forceSubs && requestedSource is "whisper" or "auto")
+            cachedWhisper = await TranscriptCache.ReadWhisperAsync(whisperCache, inputFullPath, model, language,
+                enhanceAudio, requestedDiarize, start, duration, cancellationToken);
+    }
+
     // Transcript-only mode: generate subtitles without video rendering
     // Works with local files, URLs, and YouTube (after URL resolution above)
     if (transcriptOnly)
     {
-        // Determine transcript source: auto, whisper, or existing file
-        var transcriptSource = subsValue?.ToLowerInvariant() ?? "auto";
-
-        // For YouTube with auto mode, try to download existing subtitles first
-        if (isYouTube && transcriptSource is "auto" or "yt")
-        {
-            Console.Error.Write($"Checking for YouTube subtitles ({subtitleLang})... ");
-            var subsTempDir = Path.Combine(Path.GetTempPath(), "consoleimage_subs");
-            var srtPath = await YtdlpProvider.DownloadSubtitlesAsync(
-                inputPath, subsTempDir, subtitleLang, ytdlpPath, cookiesFromBrowser, cookiesFile, cancellationToken);
-
-            if (srtPath != null && File.Exists(srtPath))
-            {
-                Console.Error.WriteLine("found!");
-
-                // Read and output the subtitle file, respecting -t (duration) and --start options
-                var track = await SubtitleParser.ParseAsync(srtPath, cancellationToken);
-                var effectiveStart = TimeSpan.FromSeconds(start ?? 0);
-                var effectiveEnd = duration.HasValue
-                    ? effectiveStart + TimeSpan.FromSeconds(duration.Value)
-                    : TimeSpan.MaxValue;
-
-                foreach (var entry in track.Entries)
-                {
-                    // Filter by time range if specified
-                    if (entry.EndTime < effectiveStart)
-                        continue; // Subtitle ends before our start time
-                    if (entry.StartTime > effectiveEnd)
-                        break; // Subtitle starts after our end time (sorted list, so we can stop)
-
-                    var displayStart = entry.StartTime < effectiveStart ? effectiveStart : entry.StartTime;
-                    var displayEnd = entry.EndTime > effectiveEnd ? effectiveEnd : entry.EndTime;
-
-                    var startTime = FormatTranscriptTime(displayStart);
-                    var endTime = FormatTranscriptTime(displayEnd);
-                    Console.WriteLine($"[{startTime} --> {endTime}] {entry.Text.Trim()}");
-                }
-
-                // Save to output file if specified
-                if (!string.IsNullOrEmpty(output))
-                {
-                    File.Copy(srtPath, output, true);
-                    Console.Error.WriteLine($"Saved: {output}");
-                }
-
-                return 0;
-            }
-
-            Console.Error.WriteLine("not available.");
-            if (transcriptSource == "yt")
-            {
-                Console.Error.WriteLine("YouTube subtitles not found. Use --subs whisper to generate with Whisper.");
-                return 1;
-            }
-
-            Console.Error.WriteLine("Falling back to Whisper transcription...");
-        }
-
         // Use Whisper for transcription
         // Resolve FFmpeg path via FFmpegProvider (finds PATH, WinGet, cache, auto-downloads)
         var resolvedFfmpeg = ffmpegPath;
-        if (string.IsNullOrEmpty(resolvedFfmpeg) && !noAutoDownload)
+        if (cachedWhisper == null && string.IsNullOrEmpty(resolvedFfmpeg) && !noAutoDownload)
             try { resolvedFfmpeg = await FFmpegProvider.GetFFmpegPathAsync(ffmpegPath, null, cancellationToken); }
             catch { /* Will fail later with helpful message */ }
 
         var transcriptOpts = new TranscriptionHandler.TranscriptionOptions
         {
-            InputPath = inputFullPath, // Use resolved URL (YouTube stream URL, etc.)
-            OutputPath = output, // null = auto-generate from input path
+            InputPath = youtubeAudioUrl ?? inputFullPath,
+            OutputPath = output ?? (isYouTube ? $"{YtdlpProvider.ExtractVideoId(inputPath) ?? "transcript"}.vtt" : null),
+            CachePath = whisperCache,
+            CachedTrack = cachedWhisper,
+            Force = forceSubs,
             ModelSize = whisperModel ?? "base",
             Language = subtitleLang ?? "en",
             Diarize = subsValue?.Contains("diarize", StringComparison.OrdinalIgnoreCase) ?? false,
@@ -825,12 +935,16 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
     // Document files (.json, .ndjson, .cidz)
     if (IsDocumentFile(extension, input.Name))
         return await DocumentHandler.HandleAsync(
-            input.FullName, speed, loop, outputGif,
+            input.FullName, speed,
+            parseResult.GetResult(cliOptions.Loop) is { Implicit: false } ? parseResult.GetValue(cliOptions.Loop) : template?.Loop,
+            outputGif,
             gifFontSize, gifScale, gifColors, cancellationToken);
 
     // Raw mode for GIFs routes to VideoHandler (FFmpeg can extract frames)
     // This extracts actual video frames, not ASCII-rendered output
-    if (rawMode && extension == ".gif")
+    if (extension == ".gif" && (rawMode || startFrame != null || endFrame != null ||
+        start != null || end != null || duration != null || (!noAnimate && durationFrames != null) ||
+        frameStep != "1" || fps != null))
     {
         // Fall through to VideoHandler below - FFmpeg handles GIFs
     }
@@ -842,7 +956,7 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
         {
             try
             {
-                using var hashImage = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgba32>(input.FullName);
+                using var hashImage = PixelImage.Load(input.FullName);
                 var (hash, avgBrightness) = FrameHasher.ComputeHashWithBrightness(hashImage);
                 Console.Error.WriteLine($"Hash: 0x{hash:X16}  Brightness: {avgBrightness}  ({input.Name})");
             }
@@ -852,22 +966,55 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
             }
         }
 
+        // Get effective aspect ratio
+        var effectiveAspect = RenderHelpers.GetEffectiveAspectRatio(charAspect, savedCalibration, renderMode);
+
+        // Create render options
+        var imageOptions = new RenderOptions
+        {
+            Width = width,
+            Height = height,
+            MaxWidth = maxWidth,
+            MaxHeight = maxHeight,
+            CharacterAspectRatio = effectiveAspect,
+            ContrastPower = contrast,
+            Gamma = effectiveGamma,
+            UseColor = !noColor,
+            Invert = !noInvert,
+            CharacterSet = charset,
+            CharacterSetPreset = preset,
+            EnableEdgeDetection = enableEdge,
+            EnableEdgeDirectionChars = !noEdgeChars,
+            BackgroundThreshold = bgThreshold,
+            DarkBackgroundThreshold = darkBgThreshold,
+            AutoBackgroundSuppression = autoBg,
+            EnableTemporalStability = dejitter,
+            ColorStabilityThreshold = colorThreshold ?? RenderOptions.DefaultColorStabilityThreshold,
+            UseParallelProcessing = !noParallel,
+            LoopCount = loop,
+            AnimationSpeedMultiplier = speed,
+            ColorCount = colorCount,
+            ColorDepth = colorDepth,
+            UseGreyscaleAnsi = useGreyscaleAnsi,
+            DisableBrailleDithering = noDither,
+            DarkTerminalBrightnessThreshold = darkCutoff,
+            LightTerminalBrightnessThreshold = lightCutoff,
+            UseDualColor = useDualColor,
+            DualColorStrategy = dualStrategy,
+            TerminalBackground = ConsoleHelper.DetectTerminalBackground()
+        };
+
         return await ImageHandler.HandleAsync(
-            input, width, height, maxWidth, maxHeight,
-            charAspect, savedCalibration,
+            input, imageOptions, noAnimate, showInfo,
             useBlocks, useBraille,
             useMatrix, matrixColor, matrixFullColor,
             matrixDensity, matrixSpeed, matrixAlphabet,
-            noColor, colorCount, contrast, effectiveGamma, loop, speed,
             outputGif, gifFontSize, gifScale, gifColors,
             outputAsJson, jsonOutputPath,
             showStatus,
             markdownPath, markdownFormat,
             interlace, interlaceFrames, interlaceSpread, interlaceFps,
-            colorDepth,
-            useGreyscaleAnsi,
-            noDither,
-            useDualColor, dualStrategy,
+            gifFps, gifLength, gifFrames, statusWidth,
             cancellationToken);
     }
 
@@ -924,135 +1071,112 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
             }
         }
 
-        // For explicit whisper source OR auto fallback in playback mode, use streaming chunked transcription
-        if ((subtitleSource == "whisper" && isPlaybackMode) || useStreamingWhisper)
+        if ((subtitleSource == "whisper" || useStreamingWhisper) && cachedWhisper != null)
         {
-            // First, check if we have a cached subtitle file from previous transcription
-            // Skip cache if --force-subs is used
-            var cachedSubPath = GetSubtitlePathForVideo(inputFullPath);
+            Console.Error.WriteLine($"Using cached transcription: {cachedWhisper.SourceFile}");
+            subtitles = cachedWhisper;
+            if (start is > 0)
+                foreach (var entry in subtitles.Entries)
+                {
+                    entry.StartTime += TimeSpan.FromSeconds(start.Value);
+                    entry.EndTime += TimeSpan.FromSeconds(start.Value);
+                }
+        }
+        else if ((subtitleSource == "whisper" && isPlaybackMode) || useStreamingWhisper)
+        {
+            var effectiveStart = start ?? 0.0;
 
-            // Auto-migrate old cached files that used non-deterministic hash
-            if (!File.Exists(cachedSubPath))
+            // Check model availability and prompt if needed
+            if (!EnsureWhisperModelOrPrompt(whisperModel ?? "base", subtitleLang ?? "en", autoConfirmDownload))
             {
-                var migratedPath = MigrateOldSubtitleCache(inputFullPath, cachedSubPath);
-                if (migratedPath != null) Console.Error.WriteLine("Migrated cached subtitles to new format");
+                Console.Error.WriteLine(
+                    "Whisper transcription unavailable. Use --no-subs to play without subtitles.");
+                return 1;
             }
 
-            // Don't use cached subtitles when -ss is specified (timestamps won't match)
-            var useCache = !forceSubs && !start.HasValue && File.Exists(cachedSubPath);
-            if (useCache)
+            Console.Error.WriteLine($"Starting live transcription with Whisper ({whisperModel ?? "base"})...");
+
+            // Resolve FFmpeg for chunked transcription (same provider as video playback)
+            string? chunkedFfmpeg = ffmpegPath;
+            if (string.IsNullOrEmpty(chunkedFfmpeg) && !noAutoDownload)
+                try { chunkedFfmpeg = await FFmpegProvider.GetFFmpegPathAsync(ffmpegPath, null, cancellationToken); }
+                catch { /* ChunkedTranscriber will fall back to its own search */ }
+
+            try
             {
-                Console.Error.WriteLine($"Using cached subtitles: {cachedSubPath}");
-                Console.Error.WriteLine("(use --force-subs to re-transcribe)");
-                subtitles = await SubtitleParser.ParseAsync(cachedSubPath, cancellationToken);
-            }
-            else
-            {
-                // Delete existing cache if forcing re-transcription
-                if (forceSubs && File.Exists(cachedSubPath))
-                    try
-                    {
-                        File.Delete(cachedSubPath);
-                    }
-                    catch
-                    {
-                        /* ignore */
-                    }
+                chunkedTranscriber = new ChunkedTranscriber(
+                    youtubeAudioUrl ?? inputFullPath,
+                    whisperModel ?? "base",
+                    subtitleLang ?? "en",
+                    15.0, // Smaller chunks for faster initial results
+                    30.0, // Buffer 30s ahead of playback
+                    effectiveStart, // Start from --ss position
+                    enhanceAudio, // FFmpeg audio preprocessing filters
+                    chunkedFfmpeg); // Pre-resolved FFmpeg path
 
-                var effectiveStart = start ?? 0.0;
-
-                // Check model availability and prompt if needed
-                if (!EnsureWhisperModelOrPrompt(whisperModel ?? "base", subtitleLang ?? "en", autoConfirmDownload))
+                // Hook up progress events for visual feedback (only during initial setup)
+                var showProgress = true;
+                chunkedTranscriber.OnProgress += (seconds, status) =>
                 {
-                    Console.Error.WriteLine(
-                        "Whisper transcription unavailable. Use --no-subs to play without subtitles.");
-                    return 1;
-                }
+                    if (showProgress)
+                        Console.Error.Write($"\r{status,-60}");
+                };
 
-                Console.Error.WriteLine($"Starting live transcription with Whisper ({whisperModel ?? "base"})...");
-
-                // Resolve FFmpeg for chunked transcription (same provider as video playback)
-                string? chunkedFfmpeg = ffmpegPath;
-                if (string.IsNullOrEmpty(chunkedFfmpeg) && !noAutoDownload)
-                    try { chunkedFfmpeg = await FFmpegProvider.GetFFmpegPathAsync(ffmpegPath, null, cancellationToken); }
-                    catch { /* ChunkedTranscriber will fall back to its own search */ }
-
-                try
+                // Initialize whisper (downloads model if needed)
+                var downloadProgress = new Progress<(long downloaded, long total, string status)>(p =>
                 {
-                    chunkedTranscriber = new ChunkedTranscriber(
-                        inputFullPath,
-                        whisperModel ?? "base",
-                        subtitleLang ?? "en",
-                        15.0, // Smaller chunks for faster initial results
-                        30.0, // Buffer 30s ahead of playback
-                        effectiveStart, // Start from --ss position
-                        enhanceAudio, // FFmpeg audio preprocessing filters
-                        chunkedFfmpeg); // Pre-resolved FFmpeg path
-
-                    // Hook up progress events for visual feedback (only during initial setup)
-                    var showProgress = true;
-                    chunkedTranscriber.OnProgress += (seconds, status) =>
+                    if (p.total > 0)
                     {
-                        if (showProgress)
-                            Console.Error.Write($"\r{status,-60}");
-                    };
-
-                    // Initialize whisper (downloads model if needed)
-                    var downloadProgress = new Progress<(long downloaded, long total, string status)>(p =>
-                    {
-                        if (p.total > 0)
-                        {
-                            var pct = (int)(p.downloaded * 100 / p.total);
-                            Console.Error.Write($"\r{p.status} ({pct}%)          ");
-                        }
-                        else
-                        {
-                            Console.Error.Write($"\r{p.status}          ");
-                        }
-                    });
-                    await chunkedTranscriber.StartAsync(downloadProgress, cancellationToken);
-                    Console.Error.WriteLine();
-
-                    // Buffer just the initial chunk (15s) before starting playback
-                    // Background transcription will catch up during playback
-                    await chunkedTranscriber.EnsureTranscribedUpToAsync(effectiveStart + 15.0, cancellationToken);
-                    Console.Error.WriteLine("\rInitial buffer ready, starting playback...                    ");
-
-                    // Disable progress output before starting playback (would interfere with video display)
-                    showProgress = false;
-
-                    // Start background transcription to buffer ahead
-                    chunkedTranscriber.StartBackgroundTranscription();
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    // Clear any progress line remnants (pad with spaces to overwrite)
-                    Console.Error.Write($"\r{new string(' ', Math.Min(Console.WindowWidth, 120))}\r");
-
-                    // Check if this is a missing native library issue
-                    if (ex.Message.Contains("native library", StringComparison.OrdinalIgnoreCase) ||
-                        ex.InnerException is FileNotFoundException)
-                    {
-                        Console.Error.WriteLine("Whisper native library could not be loaded.");
-                        if (ex.InnerException != null)
-                            Console.Error.WriteLine($"  Detail: {ex.InnerException.Message}");
+                        var pct = (int)(p.downloaded * 100 / p.total);
+                        Console.Error.Write($"\r{p.status} ({pct}%)          ");
                     }
                     else
                     {
-                        Console.Error.WriteLine($"Whisper transcription failed: {ex.Message}");
+                        Console.Error.Write($"\r{p.status}          ");
                     }
-                    Console.Error.WriteLine("Continuing without subtitles. Try --subs auto for embedded subtitles.");
-                    chunkedTranscriber = null;
+                });
+                await chunkedTranscriber.StartAsync(downloadProgress, cancellationToken);
+                Console.Error.WriteLine();
+
+                // Buffer just the initial chunk (15s) before starting playback
+                // Background transcription will catch up during playback
+                await chunkedTranscriber.EnsureTranscribedUpToAsync(effectiveStart + 15.0, cancellationToken);
+                Console.Error.WriteLine("\rInitial buffer ready, starting playback...                    ");
+
+                // Disable progress output before starting playback (would interfere with video display)
+                showProgress = false;
+
+                // Start background transcription to buffer ahead
+                chunkedTranscriber.StartBackgroundTranscription();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Clear any progress line remnants (pad with spaces to overwrite)
+                Console.Error.Write($"\r{new string(' ', Math.Min(Console.WindowWidth, 120))}\r");
+
+                // Check if this is a missing native library issue
+                if (ex.Message.Contains("native library", StringComparison.OrdinalIgnoreCase) ||
+                    ex.InnerException is FileNotFoundException)
+                {
+                    Console.Error.WriteLine("Whisper native library could not be loaded.");
+                    if (ex.InnerException != null)
+                        Console.Error.WriteLine($"  Detail: {ex.InnerException.Message}");
                 }
+                else
+                {
+                    Console.Error.WriteLine($"Whisper transcription failed: {ex.Message}");
+                }
+                Console.Error.WriteLine("Continuing without subtitles. Try --subs auto for embedded subtitles.");
+                chunkedTranscriber = null;
             }
         }
         else if (subtitles == null)
         {
             // For file sources or output mode (not already loaded), use full batch transcription
             subtitles = await LoadSubtitlesAsync(
-                subtitleSource, subtitleFilePath, inputFullPath, subtitleLang ?? "en",
+                subtitleSource, subtitleFilePath, youtubeAudioUrl ?? inputFullPath, subtitleLang ?? "en",
                 whisperModel ?? "base", whisperThreads, diarize, start, duration, autoConfirmDownload, enhanceAudio,
-                ffmpegPath, cancellationToken);
+                ffmpegPath, whisperCache, forceSubs, cancellationToken);
         }
     }
 
@@ -1075,6 +1199,10 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
         MaxHeight = maxHeight,
 
         // Time range
+        StartFrame = startFrame,
+        EndFrame = endFrame,
+        DurationFrames = durationFrames,
+        ColorDepth = colorDepth,
         Start = start,
         End = end,
         Duration = duration,
@@ -1088,6 +1216,9 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
         SceneThreshold = sceneThreshold,
 
         // Render modes
+        Matrix = useMatrix
+            ? RenderHelpers.BuildMatrixOptions(matrixColor, matrixFullColor, matrixDensity, matrixSpeed, matrixAlphabet)
+            : null,
         UseBlocks = useBlocks,
         UseBraille = useBraille,
 
@@ -1163,26 +1294,11 @@ rootCommand.SetAction(async (parseResult, cancellationToken) =>
     {
         var result = await VideoHandler.HandleAsync(inputFullPath, input, videoOpts, cancellationToken);
 
-        // Save transcribed subtitles for future use if we used live transcription
-        if (chunkedTranscriber != null && chunkedTranscriber.Track.HasEntries)
-        {
-            var subPath = GetSubtitlePathForVideo(inputFullPath);
-            try
-            {
-                // Use a fresh token since the main one may be cancelled
-                using var saveCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await chunkedTranscriber.SaveAsync(subPath, saveCts.Token);
-                Console.Error.WriteLine($"Subtitles saved: {subPath}");
-            }
-            catch (OperationCanceledException)
-            {
-                // Don't warn on cancellation - user intentionally stopped
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"Warning: Could not save subtitles: {ex.Message}");
-            }
-        }
+        // A stopped stream or a seek must never replace a complete transcript.
+        if (whisperCache != null && start.GetValueOrDefault() == 0 && duration == null &&
+            chunkedTranscriber is { IsComplete: true, HasGaps: false, Track.HasEntries: true })
+            await TranscriptCache.SaveAsync(whisperCache, TranscriptCache.Segments(chunkedTranscriber.Track),
+                false, CancellationToken.None);
 
         return result;
     }
@@ -1405,67 +1521,6 @@ static async Task PlayEasterEggAsync()
     }
 }
 
-static void ShowHelpAndPrompt()
-{
-    Console.WriteLine();
-    Console.WriteLine("ConsoleImage v3.0 - ASCII Art Renderer");
-    Console.WriteLine("=======================================");
-    Console.WriteLine();
-    Console.WriteLine("Render modes:");
-    Console.WriteLine("  (default)    Braille dots - highest detail");
-    Console.WriteLine("  -a, --ascii  Classic ASCII characters");
-    Console.WriteLine("  -b, --blocks Unicode half-blocks");
-    Console.WriteLine("  -M, --matrix Matrix digital rain effect");
-    Console.WriteLine();
-    Console.WriteLine("Subtitles: --subs <source>");
-    Console.WriteLine("  auto         Try YouTube, then whisper if available");
-    Console.WriteLine("  off          Disable subtitles");
-    Console.WriteLine("  <path>       Load from SRT/VTT file");
-    Console.WriteLine("  whisper      Generate with local Whisper (live, ahead of playback)");
-    Console.WriteLine();
-    Console.WriteLine("Transcript-only (no video):");
-    Console.WriteLine("  consoleimage input.mp4 --transcript           Stream text to stdout");
-    Console.WriteLine("  consoleimage transcribe input.mp4 -o out.vtt  Save VTT file");
-    Console.WriteLine("  consoleimage transcribe input.mp4 --stream    Stream + save");
-    Console.WriteLine();
-    Console.WriteLine("Examples:");
-    Console.WriteLine("  consoleimage photo.jpg");
-    Console.WriteLine("  consoleimage movie.mp4 -w 80");
-    Console.WriteLine("  consoleimage movie.mp4 --subs movie.srt");
-    Console.WriteLine("  consoleimage https://youtu.be/VIDEO_ID --subs auto");
-    Console.WriteLine("  consoleimage https://youtu.be/VIDEO_ID --transcript");
-    Console.WriteLine();
-    Console.WriteLine("Run 'consoleimage --help' for all options.");
-    Console.WriteLine();
-    Console.Write("Enter filename or URL (or press Enter to exit): ");
-
-    try
-    {
-        if (!Console.IsInputRedirected)
-        {
-            var input = Console.ReadLine();
-            if (!string.IsNullOrWhiteSpace(input))
-            {
-                // Re-invoke with the provided input
-                var process = new Process
-                {
-                    StartInfo = new ProcessStartInfo
-                    {
-                        FileName = Environment.ProcessPath ?? "consoleimage",
-                        Arguments = $"\"{input}\"",
-                        UseShellExecute = false
-                    }
-                };
-                process.Start();
-                process.WaitForExit();
-            }
-        }
-    }
-    catch
-    {
-    }
-}
-
 // === Subtitle handling ===
 
 // Subtitle source types: "off", "file", "yt", "whisper", "auto"
@@ -1509,6 +1564,8 @@ static async Task<SubtitleTrack?> LoadSubtitlesAsync(
     bool autoConfirm,
     bool enhanceAudio,
     string? ffmpegPath,
+    string? cachePath,
+    bool force,
     CancellationToken ct)
 {
     try
@@ -1528,7 +1585,7 @@ static async Task<SubtitleTrack?> LoadSubtitlesAsync(
 
             case "whisper":
                 return await TranscribeWithWhisperAsync(inputPath, lang, whisperModel, whisperThreads, diarize,
-                    startTime, duration, autoConfirm, enhanceAudio, ffmpegPath, ct);
+                    startTime, duration, autoConfirm, enhanceAudio, ffmpegPath, cachePath, force, ct);
 
             case "auto":
                 // Auto mode priority:
@@ -1565,7 +1622,7 @@ static async Task<SubtitleTrack?> LoadSubtitlesAsync(
                 {
                     Console.Error.WriteLine("No subtitles found, using Whisper transcription...");
                     return await TranscribeWithWhisperAsync(inputPath, lang, whisperModel, whisperThreads, diarize,
-                        startTime, duration, autoConfirm, enhanceAudio, ffmpegPath, ct);
+                        startTime, duration, autoConfirm, enhanceAudio, ffmpegPath, cachePath, force, ct);
                 }
 
                 Console.Error.WriteLine(
@@ -1672,6 +1729,8 @@ static async Task<SubtitleTrack?> TranscribeWithWhisperAsync(
     bool autoConfirm,
     bool enhanceAudio,
     string? ffmpegPath,
+    string? cachePath,
+    bool force,
     CancellationToken ct)
 {
     // Check model availability and prompt if needed
@@ -1695,6 +1754,8 @@ static async Task<SubtitleTrack?> TranscribeWithWhisperAsync(
         {
             InputPath = inputPath,
             OutputPath = tempVtt,
+            CachePath = cachePath,
+            Force = force,
             ModelSize = model,
             Language = lang,
             Diarize = diarize,
@@ -1805,6 +1866,9 @@ static Command CreateTranscribeSubcommand()
     var noEnhanceOpt = new Option<bool>("--no-enhance")
         { Description = "Disable FFmpeg audio preprocessing filters" };
 
+    var refreshOpt = new Option<bool>("--force-subs") { Description = "Refresh the cached transcript" };
+    refreshOpt.Aliases.Add("--force-transcribe");
+    var bypassOpt = new Option<bool>("--no-cache") { Description = "Bypass the transcript cache" };
     var cmd = new Command("transcribe", "Generate subtitles from video/audio using Whisper");
     cmd.Arguments.Add(inputArg);
     cmd.Options.Add(outputOpt);
@@ -1816,6 +1880,8 @@ static Command CreateTranscribeSubcommand()
     cmd.Options.Add(streamOpt);
     cmd.Options.Add(quietOpt);
     cmd.Options.Add(noEnhanceOpt);
+    cmd.Options.Add(refreshOpt);
+    cmd.Options.Add(bypassOpt);
 
     cmd.SetAction(async (parseResult, ct) =>
     {
@@ -1857,6 +1923,9 @@ static Command CreateTranscribeSubcommand()
         var opts = new TranscriptionHandler.TranscriptionOptions
         {
             InputPath = input,
+            CachePath = parseResult.GetValue(bypassOpt) ? null :
+                TranscriptCache.WhisperPath(input, model ?? "base", lang ?? "en", !noEnhance, diarize),
+            Force = parseResult.GetValue(refreshOpt),
             OutputPath = output,
             ModelSize = model ?? "base",
             Language = lang ?? "en",
@@ -1872,163 +1941,6 @@ static Command CreateTranscribeSubcommand()
     });
 
     return cmd;
-}
-
-/// <summary>
-/// Extract YouTube video ID from a URL.
-/// </summary>
-static string? ExtractYouTubeVideoId(string url)
-{
-    // Match patterns:
-    // https://www.youtube.com/watch?v=VIDEO_ID
-    // https://youtu.be/VIDEO_ID
-    // https://youtube.com/shorts/VIDEO_ID
-    var patterns = new[]
-    {
-        @"[?&]v=([a-zA-Z0-9_-]{11})",
-        @"youtu\.be/([a-zA-Z0-9_-]{11})",
-        @"/shorts/([a-zA-Z0-9_-]{11})",
-        @"/embed/([a-zA-Z0-9_-]{11})",
-        @"/v/([a-zA-Z0-9_-]{11})"
-    };
-
-    foreach (var pattern in patterns)
-    {
-        var match = Regex.Match(url, pattern);
-        if (match.Success)
-            return match.Groups[1].Value;
-    }
-
-    return null;
-}
-
-/// Get the path where subtitles should be cached for a video file.
-/// Always uses temp directory by default - we don't write to arbitrary locations without consent.
-/// </summary>
-static string GetSubtitlePathForVideo(string videoPath)
-{
-    // Use consoleimage-specific temp directory for all subtitle caching
-    var cacheDir = Path.Combine(Path.GetTempPath(), "consoleimage", "subtitles");
-    Directory.CreateDirectory(cacheDir);
-
-    // Cleanup old cache files on first access (files older than 7 days)
-    CleanupOldSubtitleCache(cacheDir);
-
-    // Generate safe filename from video path using deterministic hash
-    // Note: string.GetHashCode() is NOT deterministic across runs, so we use a simple stable hash
-    var pathHash = ComputeStableHash(videoPath);
-    var name = Path.GetFileNameWithoutExtension(videoPath);
-
-    // Keep filename readable but unique
-    var safeName = name.Length > 50 ? name[..50] : name;
-    safeName = string.Concat(safeName.Split(Path.GetInvalidFileNameChars()));
-
-    return Path.Combine(cacheDir, $"{safeName}_{pathHash}.vtt");
-}
-
-/// <summary>
-/// Compute a stable hash that doesn't change between runs (unlike string.GetHashCode())
-/// </summary>
-static string ComputeStableHash(string input)
-{
-    // Simple DJB2 hash algorithm - deterministic and fast
-    unchecked
-    {
-        uint hash = 5381;
-        foreach (var c in input) hash = (hash << 5) + hash + c;
-        return hash.ToString("X8");
-    }
-}
-
-/// <summary>
-/// Migrate old cached subtitle files that used non-deterministic string.GetHashCode()
-/// to the new deterministic hash naming scheme.
-/// </summary>
-static string? MigrateOldSubtitleCache(string videoPath, string newCachePath)
-{
-    try
-    {
-        var cacheDir = Path.GetDirectoryName(newCachePath);
-        if (string.IsNullOrEmpty(cacheDir) || !Directory.Exists(cacheDir))
-            return null;
-
-        var videoName = Path.GetFileNameWithoutExtension(videoPath);
-        var safeName = videoName.Length > 50 ? videoName[..50] : videoName;
-        safeName = string.Concat(safeName.Split(Path.GetInvalidFileNameChars()));
-
-        // Look for any .vtt file with matching base name but different hash
-        var pattern = $"{safeName}_*.vtt";
-        var existingFiles = Directory.GetFiles(cacheDir, pattern);
-
-        foreach (var oldFile in existingFiles)
-        {
-            // Skip if it's already the new path
-            if (string.Equals(oldFile, newCachePath, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            // Found an old cache file - migrate it
-            try
-            {
-                File.Move(oldFile, newCachePath);
-                return newCachePath;
-            }
-            catch
-            {
-                // If move fails (file in use, etc.), try copy
-                try
-                {
-                    File.Copy(oldFile, newCachePath, false);
-                    File.Delete(oldFile);
-                    return newCachePath;
-                }
-                catch
-                {
-                    /* Migration failed, will re-transcribe */
-                }
-            }
-        }
-    }
-    catch
-    {
-        /* Ignore migration errors */
-    }
-
-    return null;
-}
-
-static void CleanupOldSubtitleCache(string cacheDir)
-{
-    // Check if already cleaned up this session
-    var markerFile = Path.Combine(cacheDir, ".last_cleanup");
-    if (File.Exists(markerFile))
-    {
-        var lastCleanup = File.GetLastWriteTime(markerFile);
-        if ((DateTime.Now - lastCleanup).TotalHours < 24)
-            return; // Already cleaned up recently
-    }
-
-    try
-    {
-        // Clean files older than 7 days
-        var cutoff = DateTime.Now.AddDays(-7);
-        foreach (var file in Directory.GetFiles(cacheDir, "*.vtt"))
-            if (File.GetLastWriteTime(file) < cutoff)
-                try
-                {
-                    File.Delete(file);
-                }
-                catch
-                {
-                    /* ignore */
-                }
-
-        // Update marker
-        File.WriteAllText(markerFile, DateTime.Now.ToString("o"));
-    }
-    catch
-    {
-        /* ignore cleanup errors */
-    }
 }
 
 static async Task<int> TranscribeWithRemoteApiAsync(
@@ -2121,7 +2033,10 @@ static Command CreateToolsSubcommand()
                 var whisperDir = ConsoleImage.Transcription.WhisperModelDownloader.CacheDirectory;
                 if (Directory.Exists(whisperDir))
                 {
-                    Directory.Delete(whisperDir, true);
+                    foreach (var file in Directory.EnumerateFiles(whisperDir, "ggml-*.bin"))
+                        File.Delete(file);
+                    var runtimes = WhisperRuntimeDownloader.RuntimesDirectory;
+                    if (Directory.Exists(runtimes)) Directory.Delete(runtimes, true);
                     Console.WriteLine("cleared");
                 }
                 else
@@ -2240,7 +2155,7 @@ static Command CreateToolsSubcommand()
         // CA1861 suppressed: static fields aren't available inside the tools
         // command lambda; the array is tiny and created once per invocation.
 #pragma warning disable CA1861
-        foreach (var size in new[] { "tiny", "base", "small", "medium", "large" })
+        foreach (var size in new[] { "tiny", "base", "small", "medium", "large", "turbo" })
         {
             var cached = ConsoleImage.Transcription.WhisperModelDownloader.IsModelCached(size, "en");
             var (fileName, sizeMB) = ConsoleImage.Transcription.WhisperModelDownloader.GetModelInfo(size, "en");
@@ -2298,7 +2213,7 @@ static Command CreateToolsSubcommand()
                 ("FFmpeg", ffmpegUrl),
                 ("yt-dlp", ytdlpUrl),
                 ("Whisper Runtime",
-                    "https://api.nuget.org/v3-flatcontainer/whisper.net.runtime/1.9.0/whisper.net.runtime.1.9.0.nupkg"),
+                    WhisperRuntimeDownloader.DownloadUrl),
                 ("Whisper Model (base)",
                     "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin")
             };
@@ -2340,9 +2255,8 @@ static Command CreateToolsSubcommand()
         Console.WriteLine("           Gotcha: ARM64 Windows uses x64 build (emulation)");
         Console.WriteLine("  yt-dlp:  Auto-downloads on first use. ~10MB.");
         Console.WriteLine("           Required only for YouTube URLs.");
-        Console.WriteLine("  Whisper: Runtime ~40MB, Model 75MB-3GB.");
-        Console.WriteLine("           AOT builds: Use single-file mode (-p:BundleWhisperRuntime=true)");
-        Console.WriteLine("           Native libs (ggml-*.dll) must be co-located with whisper.dll");
+        Console.WriteLine("  Whisper: The runtime and selected model download on first use.");
+        Console.WriteLine("           Keep the runtimes folder beside the executable for offline use with cached models.");
         Console.WriteLine("           Gotcha: macOS uses 'macos' RID, not 'osx' in NuGet packages");
 
         return 0;
@@ -2463,7 +2377,7 @@ Command CreateConfigSubcommand()
                 Console.WriteLine("  Render mode: braille");
                 Console.WriteLine("  Max size:    terminal dimensions");
                 Console.WriteLine("  Contrast:    2.5");
-                Console.WriteLine("  Gamma:       1.0");
+                Console.WriteLine("  Gamma:       0.65 (1.0 for dual)");
                 Console.WriteLine("  Color:       enabled (24-bit)");
                 Console.WriteLine("  Speed:       1.0x");
                 Console.WriteLine("  Loop:        infinite");

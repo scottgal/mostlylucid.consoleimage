@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Text;
 using ConsoleImage.Core;
 using ConsoleImage.Player;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Cli.Utilities;
 
@@ -225,6 +225,6 @@ public static class RenderHelpers
     {
         return explicitGamma
                ?? savedCalibration?.GetGamma(mode)
-               ?? (mode == RenderMode.Braille ? 0.5f : 0.65f);
+               ?? 0.65f;
     }
 }

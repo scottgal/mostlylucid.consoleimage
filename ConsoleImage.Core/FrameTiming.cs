@@ -3,8 +3,7 @@
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Core;
 
@@ -56,19 +55,9 @@ public static class FrameTiming
     ///     Returns 100ms default if no delay metadata is found.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int GetFrameDelayMs(ImageFrame<Rgba32> frame)
+    public static int GetFrameDelayMs(ImageFrame frame)
     {
-        // Try GIF metadata (delay in centiseconds)
-        var gifMeta = frame.Metadata.GetGifMetadata();
-        if (gifMeta.FrameDelay > 0)
-            return gifMeta.FrameDelay * 10;
-
-        // Try WebP metadata (delay in milliseconds)
-        var webpMeta = frame.Metadata.GetWebpMetadata();
-        if (webpMeta.FrameDelay > 0)
-            return (int)webpMeta.FrameDelay;
-
-        return 100; // Default 10fps
+        return frame.Delay > TimeSpan.Zero ? Math.Max(1, (int)frame.Delay.TotalMilliseconds) : 100;
     }
 
     /// <summary>

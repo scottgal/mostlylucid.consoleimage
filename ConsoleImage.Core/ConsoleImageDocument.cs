@@ -329,7 +329,7 @@ public class DocumentRenderSettings
     public float AnimationSpeedMultiplier { get; set; } = 1.0f;
     public int LoopCount { get; set; }
     public bool EnableTemporalStability { get; set; }
-    public int ColorStabilityThreshold { get; set; } = 15;
+    public int ColorStabilityThreshold { get; set; } = RenderOptions.DefaultColorStabilityThreshold;
 
     /// <summary>
     ///     Maximum number of colors in the palette.

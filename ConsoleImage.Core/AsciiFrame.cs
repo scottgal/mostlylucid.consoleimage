@@ -2,7 +2,7 @@
 // Original article: https://alexharri.com/blog/ascii-rendering
 
 using System.Text;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Core;
 

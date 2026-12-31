@@ -145,7 +145,7 @@ public class CliOptions
         Contrast.DefaultValueFactory = _ => 2.5f;
 
         Gamma = new Option<float?>("--gamma")
-            { Description = "Gamma correction (< 1.0 brighter, default: 0.5 braille, 0.65 others)" };
+            { Description = "Gamma correction (< 1.0 brighter, default: 1.0 dual, 0.65 others)" };
         Gamma.Aliases.Add("-g");
 
         CharAspect = new Option<float?>("--char-aspect") { Description = "Character aspect ratio (width/height)" };
@@ -166,7 +166,7 @@ public class CliOptions
         NoHwAccel = new Option<bool>("--no-hwaccel") { Description = "Disable hardware acceleration" };
         NoAltScreen = new Option<bool>("--no-alt-screen") { Description = "Disable alternate screen buffer" };
         NoParallel = new Option<bool>("--no-parallel") { Description = "Disable parallel processing" };
-        NoDither = new Option<bool>("--no-dither") { Description = "Disable dithering (Atkinson for braille, Floyd-Steinberg for ASCII)" };
+        NoDither = new Option<bool>("--no-dither") { Description = "Disable ordered color or monochrome dithering" };
         NoEdgeChars = new Option<bool>("--no-edge-chars") { Description = "Disable directional edge characters" };
 
         // FFmpeg
@@ -181,10 +181,10 @@ public class CliOptions
             { Description = "Use cookies from browser (chrome, firefox, edge) for YouTube" };
         CookiesFile = new Option<string?>("--cookies")
             { Description = "Path to Netscape cookies.txt file for YouTube" };
-        CacheVideo = new Option<bool>("--cache") { Description = "Cache YouTube videos locally (default: on)" };
+        CacheVideo = new Option<bool>("--cache") { Description = "Finish caching YouTube video before playback (default: cache in background)" };
         CacheVideo.DefaultValueFactory = _ => true;
         NoCacheVideo = new Option<bool>("--no-cache")
-            { Description = "Don't use or create cached videos, always stream" };
+            { Description = "Bypass cached videos, captions and transcripts without updating them" };
 
         // Subtitles - unified: auto|off|<path>|yt|whisper|whisper+diarize
         Subs = new Option<string?>("--subs")
@@ -197,7 +197,7 @@ public class CliOptions
 
         // Whisper options (used with --subs whisper)
         WhisperModel = new Option<string>("--whisper-model")
-            { Description = "Whisper model: tiny, base, small, medium, large" };
+            { Description = "Whisper model: tiny, base, small, medium, large, turbo" };
         WhisperModel.DefaultValueFactory = _ => "base";
         WhisperModel.Aliases.Add("-wm");
 
@@ -214,10 +214,6 @@ public class CliOptions
             { Description = "Force re-transcription, ignoring cached subtitles" };
         ForceSubs.Aliases.Add("--force-transcribe");
 
-        SaveSubs = new Option<string?>("--save-subs")
-            { Description = "Save generated subtitles to specified path (VTT format)" };
-        NoSubCache = new Option<bool>("--no-sub-cache")
-            { Description = "Don't cache subtitles (always re-transcribe)" };
         NoEnhance = new Option<bool>("--no-enhance")
             { Description = "Disable FFmpeg audio preprocessing filters for Whisper transcription" };
 
@@ -228,7 +224,7 @@ public class CliOptions
         Info = new Option<bool>("--info") { Description = "Show info and exit" };
         Info.Aliases.Add("-i");
 
-        Json = new Option<bool>("--json") { Description = "Output as JSON" };
+        Json = new Option<bool>("--json") { Description = "Save a JSON document beside the input" };
         Json.Aliases.Add("-j");
 
         Status = new Option<bool>("--status") { Description = "Show status line below output" };
@@ -299,7 +295,7 @@ public class CliOptions
         Dejitter.Aliases.Add("--stabilize");
 
         ColorThreshold = new Option<int?>("--color-threshold")
-            { Description = "Color stability threshold (0-255, default 15)" };
+            { Description = "Color stability threshold (0-255, default 4)" };
 
         // Slideshow mode
         SlideDelay = new Option<float>("--slide-delay")
@@ -356,7 +352,7 @@ public class CliOptions
 
         // Dual-color braille mode
         Dual = new Option<bool>("--dual")
-            { Description = "Dual-color braille: dots (FG) and background (BG) use complementary colors for smoother gradients and better fill" };
+            { Description = "Fit a foreground and background color to each 2x4 braille cell (default gamma 1)" };
         Dual.Aliases.Add("-D");
 
         DualStrategy = new Option<string?>("--dual-strategy")
@@ -469,8 +465,6 @@ public class CliOptions
     // Transcript-only mode (no video rendering)
     public Option<bool> Transcript { get; }
     public Option<bool> ForceSubs { get; }
-    public Option<string?> SaveSubs { get; }
-    public Option<bool> NoSubCache { get; }
     public Option<bool> NoEnhance { get; }
 
     // Output

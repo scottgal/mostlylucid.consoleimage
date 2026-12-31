@@ -372,6 +372,9 @@ public static class SubtitleResolver
     /// </summary>
     public static string GetCacheDirectory()
     {
+        var root = Environment.GetEnvironmentVariable("CONSOLEIMAGE_MEDIA_CACHE");
+        if (!string.IsNullOrWhiteSpace(root)) return Path.Combine(Path.GetFullPath(root), "subtitles");
+
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!string.IsNullOrEmpty(localAppData)) return Path.Combine(localAppData, "consoleimage", "subtitles");
 
@@ -386,6 +389,9 @@ public static class SubtitleResolver
     /// </summary>
     public static string GetVideoCacheDirectory()
     {
+        var root = Environment.GetEnvironmentVariable("CONSOLEIMAGE_MEDIA_CACHE");
+        if (!string.IsNullOrWhiteSpace(root)) return Path.Combine(Path.GetFullPath(root), "videos");
+
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!string.IsNullOrEmpty(localAppData)) return Path.Combine(localAppData, "consoleimage", "videos");
 
@@ -453,14 +459,14 @@ public static class SubtitleResolver
                 .OrderBy(f => f.LastAccessTime)
                 .ToList();
 
-            var totalSizeMB = files.Sum(f => f.Length) / (1024 * 1024);
+            var totalSizeMB = files.Sum(f => f.Length) / (1024.0 * 1024);
 
             // Delete oldest files until we have enough space
             while (totalSizeMB + requiredSpaceMB > MaxVideoCacheSizeMB && files.Count > 0)
             {
                 var oldest = files[0];
                 files.RemoveAt(0);
-                totalSizeMB -= oldest.Length / (1024 * 1024);
+                totalSizeMB -= oldest.Length / (1024.0 * 1024);
 
                 try
                 {
@@ -484,6 +490,9 @@ public static class SubtitleResolver
         return GetCacheDirectory();
     }
 
+    public static void CleanupSubtitleCache() =>
+        CleanupCacheDirectory(GetSubtitleCacheDirectory(), MaxSubtitleCacheSizeMB);
+
     private static void CleanupCacheDirectory(string cacheDir, long maxSizeMB)
     {
         if (!Directory.Exists(cacheDir))
@@ -496,14 +505,14 @@ public static class SubtitleResolver
                 .OrderBy(f => f.LastAccessTime)
                 .ToList();
 
-            var totalSizeMB = files.Sum(f => f.Length) / (1024 * 1024);
+            var totalSizeMB = files.Sum(f => f.Length) / (1024.0 * 1024);
 
             // Delete oldest files until under limit
             while (totalSizeMB > maxSizeMB && files.Count > 0)
             {
                 var oldest = files[0];
                 files.RemoveAt(0);
-                totalSizeMB -= oldest.Length / (1024 * 1024);
+                totalSizeMB -= oldest.Length / (1024.0 * 1024);
 
                 try
                 {

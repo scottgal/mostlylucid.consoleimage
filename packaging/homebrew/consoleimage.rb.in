@@ -1,0 +1,51 @@
+class Consoleimage < Formula
+  desc "Render images and video in the terminal with local Whisper subtitles"
+  homepage "https://github.com/scottgal/mostlylucid.consoleimage"
+  version "@VERSION@"
+  license "Unlicense"
+
+  on_macos do
+    depends_on arch: :arm64
+
+    url "https://github.com/scottgal/mostlylucid.consoleimage/releases/download/consoleimage-v#{version}/consoleimage-osx-arm64-whisper.tar.gz"
+    sha256 "@OSX_ARM64@"
+  end
+
+  on_linux do
+    depends_on "gcc" # Whisper uses libgomp.so.1
+    depends_on "openssl@3"
+
+    on_arm do
+      url "https://github.com/scottgal/mostlylucid.consoleimage/releases/download/consoleimage-v#{version}/consoleimage-linux-arm64-whisper.tar.gz"
+      sha256 "@LINUX_ARM64@"
+    end
+    on_intel do
+      url "https://github.com/scottgal/mostlylucid.consoleimage/releases/download/consoleimage-v#{version}/consoleimage-linux-x64-whisper.tar.gz"
+      sha256 "@LINUX_X64@"
+    end
+  end
+
+  depends_on "ffmpeg"
+
+  def install
+    libexec.install "consoleimage", "calibration.json", "runtimes"
+    if OS.mac?
+      # Homebrew relocates dylib IDs. Resolve Whisper's versioned references
+      # directly against the unversioned libraries shipped alongside it.
+      (libexec/"runtimes/macos-arm64").glob("*.dylib").each do |lib|
+        lib.dynamically_linked_libraries.grep(%r{^@rpath/libggml}).each do |dep|
+          name = File.basename(dep).sub(/\.\d+\.dylib$/, ".dylib")
+          system "install_name_tool", "-change", dep, "@loader_path/#{name}", lib
+        end
+        system "codesign", "--force", "--sign", "-", lib
+      end
+    end
+    man1.install "consoleimage.1"
+    bin.install_symlink libexec/"consoleimage"
+  end
+
+  test do
+    assert_match "Load test: PASS", shell_output("#{bin}/consoleimage tools")
+    assert_match /[\u2801-\u28ff]/, shell_output("#{bin}/consoleimage #{test_fixtures("test.png")} --monochrome -w 40")
+  end
+end

@@ -9,36 +9,20 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using SixLabors.Fonts;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Drawing.Processing;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OneImage;
+using OneImage.Text;
+using System.Numerics;
 
 namespace ConsoleImage.Core;
 
 /// <summary>
 ///     Generates shape vectors for ASCII characters by rendering them and sampling regions.
-///     Uses staggered sampling circles as described in Alex Harri's article.
+///     Uses the same two-column, three-row coverage grid as the image sampler.
 ///     Thread-safe for concurrent rendering operations.
 /// </summary>
 public class CharacterMap
 {
-    private const float SamplingRadius = 0.20f; // Radius as fraction of cell size
-
-    // Sampling circle configuration - 3x2 staggered pattern (per Alex Harri's article)
-    // 3 columns, 2 rows - left circles lowered, right circles raised to minimize gaps
-    // Layout:  [0]  [1]  [2]   <- Top row
-    //          [3]  [4]  [5]   <- Bottom row
-    private static readonly (float X, float Y)[] SamplingPositions =
-    [
-        (0.17f, 0.25f), // Top-left
-        (0.50f, 0.25f), // Top-center
-        (0.83f, 0.25f), // Top-right
-        (0.17f, 0.75f), // Bottom-left
-        (0.50f, 0.75f), // Bottom-center
-        (0.83f, 0.75f)  // Bottom-right
-    ];
+    private const string CacheVersion = "5";
 
     /// <summary>
     ///     Default ASCII character set: all printable ASCII (32-126).
@@ -155,12 +139,14 @@ public class CharacterMap
     private void GenerateVectors(string characterSet, string? fontFamily, int cellSize)
     {
         // Try loading from disk cache first
-        var cacheKey = ComputeCacheKey(characterSet, fontFamily, cellSize);
+        var family = !string.IsNullOrEmpty(fontFamily) && SystemFonts.TryGet(fontFamily, out var requested)
+            ? requested : GetDefaultMonospaceFont();
+        var cacheKey = ComputeCacheKey(characterSet, family.Name, cellSize);
         if (TryLoadFromDiskCache(cacheKey, characterSet))
             return;
 
         // Cache miss - generate by rendering font
-        var font = GetFont(fontFamily, cellSize);
+        var font = family.CreateFont(cellSize * 0.875f, FontStyle.Regular);
 
         foreach (var c in characterSet.Distinct())
         {
@@ -193,7 +179,7 @@ public class CharacterMap
 
     private static string ComputeCacheKey(string characterSet, string? fontFamily, int cellSize)
     {
-        var input = $"{characterSet}|{fontFamily ?? "system"}|{cellSize}|v2";
+        var input = $"{characterSet}|{fontFamily ?? "system"}|{cellSize}|v{CacheVersion}";
         var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
         return Convert.ToHexString(hashBytes)[..16].ToLowerInvariant();
     }
@@ -208,7 +194,7 @@ public class CharacterMap
 
             var json = File.ReadAllText(cachePath);
             var cached = JsonSerializer.Deserialize(json, ShapeVectorCacheContext.Default.CachedShapeVectors);
-            if (cached?.Vectors == null || cached.Version != "2")
+            if (cached?.Vectors == null || cached.Version != CacheVersion)
                 return false;
 
             // Restore vectors for characters in the set
@@ -220,7 +206,7 @@ public class CharacterMap
                         floats[3], floats[4], floats[5]);
             }
 
-            return _vectors.Count > 0;
+            return _vectors.Count == characterSet.Distinct().Count();
         }
         catch
         {
@@ -238,7 +224,7 @@ public class CharacterMap
 
             var cached = new CachedShapeVectors
             {
-                Version = "2",
+                Version = CacheVersion,
                 Vectors = new Dictionary<string, float[]>()
             };
 
@@ -254,35 +240,19 @@ public class CharacterMap
         }
     }
 
-    private static Font GetFont(string? fontFamily, int cellSize)
-    {
-        FontFamily family;
-
-        if (!string.IsNullOrEmpty(fontFamily))
-        {
-            if (!SystemFonts.TryGet(fontFamily, out family)) family = GetDefaultMonospaceFont();
-        }
-        else
-        {
-            family = GetDefaultMonospaceFont();
-        }
-
-        return family.CreateFont(cellSize * 0.9f, FontStyle.Regular);
-    }
-
     private static FontFamily GetDefaultMonospaceFont()
     {
         string[] monospaceFonts =
         [
-            "Consolas", "Courier New", "Lucida Console",
-            "DejaVu Sans Mono", "Liberation Mono", "monospace"
+            "Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono",
+            "Courier New", "Lucida Console", "monospace"
         ];
 
         foreach (var fontName in monospaceFonts)
             if (SystemFonts.TryGet(fontName, out var family))
                 return family;
 
-        var families = SystemFonts.Families.ToList();
+        var families = SystemFonts.FamilyNames.Select(SystemFonts.Get).ToList();
         if (families.Count == 0)
             throw new InvalidOperationException("No fonts available on system");
 
@@ -291,163 +261,53 @@ public class CharacterMap
 
     private static ShapeVector RenderCharacterVector(char c, Font font, int cellSize)
     {
-        // Create a cell-sized image to render the character
-        using var image = new Image<L8>(cellSize, cellSize, new L8(255)); // White background
-
-        // Render the character in black, centered
-        var text = c.ToString();
-
-        // Measure text to center it
-        var bounds = TextMeasurer.MeasureBounds(text, new TextOptions(font));
-
-        var offsetX = (cellSize - bounds.Width) / 2 - bounds.X;
-        var offsetY = (cellSize - bounds.Height) / 2 - bounds.Y;
-
-        var textOptions = new RichTextOptions(font)
+        // Draw at a common origin. Centering each glyph by its ink bounds
+        // moves underscores, commas and apostrophes into the middle of the cell.
+        var width = Math.Max(2, (int)MathF.Round(cellSize * 0.53f));
+        using var image = new PixelImage(width, cellSize, new Rgba32(255, 255, 255, 255));
+        image.Draw(ctx => ctx.DrawText(c.ToString(), new TextOptions(font)
         {
-            Origin = new PointF(offsetX, offsetY),
+            Origin = Vector2.Zero,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top
-        };
+        }, new Rgba32(0, 0, 0, 255)));
 
-        image.Mutate(ctx => ctx.DrawText(textOptions, text, Color.Black));
-
-        // Sample 6 regions using staggered circles
-        return SampleCharacterRegions(image, cellSize);
-    }
-
-    private static ShapeVector SampleCharacterRegions(Image<L8> image, int cellSize)
-    {
-        Span<float> values = stackalloc float[6];
-        var radius = SamplingRadius * cellSize;
-
-        for (var i = 0; i < 6; i++)
+        // Include every pixel, especially thin strokes between sample centers.
+        Span<float> ink = stackalloc float[6];
+        for (var row = 0; row < 3; row++)
+        for (var col = 0; col < 2; col++)
         {
-            var centerX = SamplingPositions[i].X * cellSize;
-            var centerY = SamplingPositions[i].Y * cellSize;
-
-            values[i] = SampleCircleCoverage(image, centerX, centerY, radius);
+            var left = col * width / 2;
+            var right = (col + 1) * width / 2;
+            var top = row * cellSize / 3;
+            var bottom = (row + 1) * cellSize / 3;
+            var sum = 0;
+            for (var y = top; y < bottom; y++)
+            for (var x = left; x < right; x++)
+                sum += 255 - image[x, y].R;
+            ink[row * 2 + col] = sum / (255f * (right - left) * (bottom - top));
         }
-
-        return new ShapeVector(values);
-    }
-
-    /// <summary>
-    ///     Sample coverage within a circle - returns fraction of dark pixels (0-1)
-    ///     Uses concentric ring sampling for accuracy
-    /// </summary>
-    private static float SampleCircleCoverage(Image<L8> image, float centerX, float centerY, float radius)
-    {
-        float total = 0;
-        var sampleCount = 0;
-
-        // Sample in concentric rings for even distribution
-        // Center point
-        if (TrySamplePoint(image, centerX, centerY, out var centerVal))
-        {
-            total += centerVal;
-            sampleCount++;
-        }
-
-        // Inner ring (6 points at 0.4 * radius)
-        var innerRadius = radius * 0.4f;
-        for (var i = 0; i < 6; i++)
-        {
-            var angle = i * MathF.PI * 2 / 6;
-            var x = centerX + MathF.Cos(angle) * innerRadius;
-            var y = centerY + MathF.Sin(angle) * innerRadius;
-
-            if (TrySamplePoint(image, x, y, out var val))
-            {
-                total += val;
-                sampleCount++;
-            }
-        }
-
-        // Middle ring (12 points at 0.7 * radius)
-        var midRadius = radius * 0.7f;
-        for (var i = 0; i < 12; i++)
-        {
-            var angle = i * MathF.PI * 2 / 12 + MathF.PI / 12; // Offset by half step
-            var x = centerX + MathF.Cos(angle) * midRadius;
-            var y = centerY + MathF.Sin(angle) * midRadius;
-
-            if (TrySamplePoint(image, x, y, out var val))
-            {
-                total += val;
-                sampleCount++;
-            }
-        }
-
-        // Outer ring (18 points at radius)
-        for (var i = 0; i < 18; i++)
-        {
-            var angle = i * MathF.PI * 2 / 18;
-            var x = centerX + MathF.Cos(angle) * radius;
-            var y = centerY + MathF.Sin(angle) * radius;
-
-            if (TrySamplePoint(image, x, y, out var val))
-            {
-                total += val;
-                sampleCount++;
-            }
-        }
-
-        return sampleCount > 0 ? total / sampleCount : 0;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TrySamplePoint(Image<L8> image, float x, float y, out float coverage)
-    {
-        var ix = (int)x;
-        var iy = (int)y;
-
-        if (ix >= 0 && ix < image.Width && iy >= 0 && iy < image.Height)
-        {
-            // Convert: white (255) = 0 coverage, black (0) = 1 coverage
-            coverage = 1f - image[ix, iy].PackedValue / 255f;
-            return true;
-        }
-
-        coverage = 0;
-        return false;
+        return new ShapeVector(ink);
     }
 
     private void NormalizeVectors()
     {
         if (_vectors.Count == 0) return;
 
-        // Per Alex Harri's article: Find max value for EACH of the 6 components separately
-        // "For each of the 6 components across all ASCII characters, the maximum value is identified.
-        // Each character's vector components are then divided by their respective maximum values"
-        Span<float> maxPerComponent = stackalloc float[6];
-        for (var i = 0; i < 6; i++) maxPerComponent[i] = 0;
+        // Anchor overall fill to the densest available glyph. Preserve local
+        // variation around that mean instead of stretching each region separately.
+        static float Mean(ShapeVector v) => (v[0] + v[1] + v[2] + v[3] + v[4] + v[5]) / 6;
+        var maximum = _vectors.Values.Max(Mean);
+        if (maximum == 0) return;
 
-        foreach (var v in _vectors.Values)
+        Span<float> normalized = stackalloc float[6];
+        foreach (var (glyph, vector) in _vectors)
+        {
+            var mean = Mean(vector);
             for (var i = 0; i < 6; i++)
-                maxPerComponent[i] = MathF.Max(maxPerComponent[i], v[i]);
-
-        // Check if any component has values
-        var hasValues = false;
-        for (var i = 0; i < 6; i++)
-            if (maxPerComponent[i] > 0)
-                hasValues = true;
-        if (!hasValues) return;
-
-        // Normalize each component by its own max
-        var normalized = new Dictionary<char, ShapeVector>();
-        foreach (var (c, v) in _vectors)
-            normalized[c] = new ShapeVector(
-                maxPerComponent[0] > 0 ? v[0] / maxPerComponent[0] : 0,
-                maxPerComponent[1] > 0 ? v[1] / maxPerComponent[1] : 0,
-                maxPerComponent[2] > 0 ? v[2] / maxPerComponent[2] : 0,
-                maxPerComponent[3] > 0 ? v[3] / maxPerComponent[3] : 0,
-                maxPerComponent[4] > 0 ? v[4] / maxPerComponent[4] : 0,
-                maxPerComponent[5] > 0 ? v[5] / maxPerComponent[5] : 0
-            );
-
-        _vectors.Clear();
-        foreach (var (c, v) in normalized) _vectors[c] = v;
+                normalized[i] = Math.Clamp(mean / maximum + (vector[i] - mean) * 1.25f, 0, 1);
+            _vectors[glyph] = new ShapeVector(normalized);
+        }
     }
 
     /// <summary>

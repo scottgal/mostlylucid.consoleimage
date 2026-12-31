@@ -38,6 +38,23 @@ public class VideoRenderOptionsTests
     }
 
     [Fact]
+    public void Clone_MatrixSettingsAreIndependent()
+    {
+        var original = new VideoRenderOptions
+        {
+            RenderMode = VideoRenderMode.Matrix,
+            Matrix = new MatrixOptions { CustomAlphabet = "ABC" }
+        };
+
+        var copy = original.Clone();
+        Assert.Equal(VideoRenderMode.Matrix, copy.RenderMode);
+        Assert.NotNull(copy.Matrix);
+        Assert.Equal("ABC", copy.Matrix.CustomAlphabet);
+        copy.Matrix.CustomAlphabet = "XYZ";
+        Assert.Equal("ABC", original.Matrix.CustomAlphabet);
+    }
+
+    [Fact]
     public void Clone_RenderOptions_AreSeparate()
     {
         var original = new VideoRenderOptions

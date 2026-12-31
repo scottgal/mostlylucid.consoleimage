@@ -20,7 +20,7 @@ permissions:
   packages: write
 
 env:
-  DOTNET_VERSION: '10.0.x'
+  DOTNET_VERSION: '11.0.x'
 
 jobs:
   # ============================================
@@ -37,7 +37,7 @@ jobs:
 
     - uses: actions/setup-dotnet@v5
       with:
-        dotnet-version: '10.0.x'
+        dotnet-version: '11.0.x'
 
     - name: Create version tag for MinVer
       run: |
@@ -115,7 +115,7 @@ jobs:
 
     - uses: actions/setup-dotnet@v5
       with:
-        dotnet-version: '10.0.x'
+        dotnet-version: '11.0.x'
 
     - name: Create version tag for MinVer
       run: |
@@ -197,7 +197,7 @@ jobs:
 
     - uses: actions/setup-dotnet@v5
       with:
-        dotnet-version: '10.0.x'
+        dotnet-version: '11.0.x'
 
     - name: Create version tag for MinVer
       run: |
@@ -245,7 +245,7 @@ jobs:
 
     - uses: actions/setup-dotnet@v5
       with:
-        dotnet-version: '10.0.x'
+        dotnet-version: '11.0.x'
 
     - name: Create version tag for MinVer
       run: |
@@ -293,7 +293,7 @@ jobs:
 
     - uses: actions/setup-dotnet@v5
       with:
-        dotnet-version: '10.0.x'
+        dotnet-version: '11.0.x'
 
     - name: Create version tag for MinVer
       run: |
@@ -675,7 +675,7 @@ jobs:
 
             ### NuGet Packages (for .NET developers)
             ```bash
-            # Full rendering library (requires ImageSharp)
+            # Full rendering library (uses OneImage)
             dotnet add package mostlylucid.consoleimage --version ${{ needs.publish-core.outputs.version }}
 
             # Zero-dependency player for .cidz documents (AOT compatible)

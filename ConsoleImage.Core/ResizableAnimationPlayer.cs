@@ -298,11 +298,11 @@ public class ResizableAnimationPlayer
                     // Pad with spaces to ensure full overwrite on subsequent frames
                     var visibleLen = GetVisibleLength(lines[lineIdx]);
                     if (visibleLen < maxLineWidth)
-                        sb.Append(new string(' ', maxLineWidth - visibleLen));
+                        sb.Append(' ', maxLineWidth - visibleLen);
                 }
                 else
                 {
-                    sb.Append(new string(' ', maxLineWidth));
+                    sb.Append(' ', maxLineWidth);
                 }
 
                 sb.Append("\x1b[0m"); // Reset colors at end of line
@@ -339,7 +339,7 @@ public class ResizableAnimationPlayer
                     var currVisible = GetVisibleLength(currLine);
                     var prevVisible = GetVisibleLength(prevLine);
                     if (currVisible < prevVisible)
-                        sb.Append(new string(' ', prevVisible - currVisible));
+                        sb.Append(' ', prevVisible - currVisible);
                     sb.Append("\x1b[0m"); // Reset colors
                 }
             }
@@ -359,11 +359,11 @@ public class ResizableAnimationPlayer
                         sb.Append(lines[lineIdx]);
                         var visibleLen = GetVisibleLength(lines[lineIdx]);
                         if (visibleLen < maxLineWidth)
-                            sb.Append(new string(' ', maxLineWidth - visibleLen));
+                            sb.Append(' ', maxLineWidth - visibleLen);
                     }
                     else
                     {
-                        sb.Append(new string(' ', maxLineWidth));
+                        sb.Append(' ', maxLineWidth);
                     }
 
                     sb.Append("\x1b[0m");
@@ -429,11 +429,11 @@ public class ResizableAnimationPlayer
                     sb.Append(firstLines[lineIdx]);
                     var visibleLen = GetVisibleLength(firstLines[lineIdx]);
                     if (visibleLen < maxLineWidth)
-                        sb.Append(new string(' ', maxLineWidth - visibleLen));
+                        sb.Append(' ', maxLineWidth - visibleLen);
                 }
                 else
                 {
-                    sb.Append(new string(' ', maxLineWidth));
+                    sb.Append(' ', maxLineWidth);
                 }
 
                 sb.Append("\x1b[0m");
@@ -489,7 +489,7 @@ public class ResizableAnimationPlayer
                 var firstVisible = GetVisibleLength(firstLine);
                 var lastVisible = GetVisibleLength(lastLine);
                 if (firstVisible < lastVisible)
-                    sb.Append(new string(' ', lastVisible - firstVisible));
+                    sb.Append(' ', lastVisible - firstVisible);
                 sb.Append("\x1b[0m");
             }
 

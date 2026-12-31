@@ -1,22 +1,16 @@
 using System.Text.RegularExpressions;
-using SixLabors.Fonts;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Drawing.Processing;
-using SixLabors.ImageSharp.Formats.Gif;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
-using SixLabors.ImageSharp.Processing.Processors.Quantization;
+using OneImage;
+using OneImage.Text;
+using System.Numerics;
 
 namespace ConsoleImage.Core;
 
 /// <summary>
-///     Memory-efficient streaming GIF writer that writes frames directly to disk.
-///     Unlike GifWriter which buffers all frames in memory, this writes incrementally.
-///     Uses a rolling buffer of max 3 frames for processing.
+///     Collects frames and periodically writes a GIF checkpoint to disk.
 /// </summary>
 public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
 {
-    // Buffer for batch writing - keeps only last few frames
+    // Frames between checkpoints
     private const int MaxBufferedFrames = 50;
     private readonly GifWriterOptions _options;
     private readonly string _outputPath;
@@ -24,7 +18,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
     private int _bufferedSinceLastFlush;
     private bool _disposed;
     private Font? _font;
-    private Image<Rgba32>? _gif;
+    private AnimationBuilder? _gif;
     private int _height;
     private int _width;
 
@@ -63,7 +57,6 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        _gif?.Dispose();
         _gif = null;
 
         if (File.Exists(_tempPath))
@@ -80,7 +73,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
     ///     Add a raw image frame directly (for raw mode extraction).
     ///     This is the most memory-efficient path.
     /// </summary>
-    public void AddImageFrame(Image<Rgba32> sourceImage, int delayMs)
+    public void AddImageFrame(PixelImage sourceImage, int delayMs)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(StreamingGifWriter));
         if (ShouldStop) return;
@@ -94,7 +87,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         if (sourceImage.Width != _width || sourceImage.Height != _height)
         {
             frameToAdd = sourceImage.Clone();
-            frameToAdd.Mutate(x => x.Resize(_width, _height));
+            frameToAdd.Resize(_width, _height);
             needsDispose = true;
         }
 
@@ -107,7 +100,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         TotalDurationMs += delayMs;
         _bufferedSinceLastFlush++;
 
-        // Flush periodically to keep memory low
+        // Write a checkpoint periodically
         if (_bufferedSinceLastFlush >= MaxBufferedFrames) FlushToTemp();
     }
 
@@ -133,8 +126,8 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         EnsureInitialized(imageWidth, imageHeight);
 
         // Create and render frame
-        using var frameImage = new Image<Rgba32>(imageWidth, imageHeight);
-        frameImage.Mutate(ctx => ctx.Fill(_options.BackgroundColor));
+        using var frameImage = new PixelImage(imageWidth, imageHeight);
+        frameImage.Clear(_options.BackgroundColor);
 
         _font ??= GetMonospaceFont((int)(_options.FontSize * _options.Scale));
 
@@ -181,7 +174,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(StreamingGifWriter));
         if (ShouldStop) return;
 
-        using var image = RenderBrailleToImage(frame);
+        using var image = GifWriter.RenderBrailleFrameToImage(frame, _options.Scale, _options.BackgroundColor);
         EnsureInitialized(image.Width, image.Height);
         AddFrameToGif(image, delayMs);
 
@@ -198,59 +191,22 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
 
         _width = width;
         _height = height;
-        _gif = new Image<Rgba32>(width, height);
-
-        var gifMetadata = _gif.Metadata.GetGifMetadata();
-        gifMetadata.RepeatCount = (ushort)_options.LoopCount;
+        _gif = new AnimationBuilder(width, height, _options.LoopCount);
     }
 
-    private void AddFrameToGif(Image<Rgba32> frameImage, int delayMs)
+    private void AddFrameToGif(PixelImage frameImage, int delayMs)
     {
-        if (_gif == null) return;
-
-        if (FrameCount == 0)
-        {
-            // First frame - copy to root frame
-            frameImage.ProcessPixelRows(_gif, (src, tgt) =>
-            {
-                for (var y = 0; y < src.Height; y++)
-                    src.GetRowSpan(y).CopyTo(tgt.GetRowSpan(y));
-            });
-            _gif.Frames.RootFrame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-        }
-        else
-        {
-            var frame = _gif.Frames.AddFrame(frameImage.Frames.RootFrame);
-            frame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-        }
+        _gif!.Add(frameImage, delayMs);
     }
 
     /// <summary>
-    ///     Flush buffered frames to temp file and clear memory.
+    ///     Write a checkpoint to the temporary file.
     /// </summary>
     private void FlushToTemp()
     {
-        if (_gif == null || _gif.Frames.Count <= 1) return;
-
-        // Save current state to temp file
-        var encoder = new GifEncoder
-        {
-            ColorTableMode = GifColorTableMode.Local
-        };
-
-        // Quantize if needed
-        if (_options.MaxColors < 256)
-            _gif.Mutate(ctx => ctx.Quantize(new OctreeQuantizer(
-                new QuantizerOptions
-                {
-                    MaxColors = Math.Clamp(_options.MaxColors, 2, 256)
-                })));
-
-        _gif.SaveAsGif(_tempPath, encoder);
+        if (_gif == null || FrameCount <= 1) return;
+        _gif.SaveGif(_tempPath, _options.MaxColors);
         _bufferedSinceLastFlush = 0;
-
-        // Reload from temp to free memory from old frames
-        // Keep only the structure, ImageSharp will manage frame memory
     }
 
     /// <summary>
@@ -264,20 +220,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
 
         await Task.Run(() =>
         {
-            // Quantize if needed
-            if (_options.MaxColors < 256)
-                _gif.Mutate(ctx => ctx.Quantize(new OctreeQuantizer(
-                    new QuantizerOptions
-                    {
-                        MaxColors = Math.Clamp(_options.MaxColors, 2, 256)
-                    })));
-
-            var encoder = new GifEncoder
-            {
-                ColorTableMode = GifColorTableMode.Local
-            };
-
-            _gif.SaveAsGif(_outputPath, encoder);
+            _gif.SaveGif(_outputPath, _options.MaxColors, ct);
 
             // Clean up temp file
             if (File.Exists(_tempPath))
@@ -300,19 +243,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         if (_gif == null || FrameCount == 0)
             throw new InvalidOperationException("No frames to save");
 
-        if (_options.MaxColors < 256)
-            _gif.Mutate(ctx => ctx.Quantize(new OctreeQuantizer(
-                new QuantizerOptions
-                {
-                    MaxColors = Math.Clamp(_options.MaxColors, 2, 256)
-                })));
-
-        var encoder = new GifEncoder
-        {
-            ColorTableMode = GifColorTableMode.Local
-        };
-
-        _gif.SaveAsGif(_outputPath, encoder);
+        _gif.SaveGif(_outputPath, _options.MaxColors);
 
         if (File.Exists(_tempPath))
             try
@@ -326,15 +257,15 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
 
     #region Rendering helpers
 
-    private Image<Rgba32> RenderColorBlocksToImage(ColorBlockFrame frame)
+    private PixelImage RenderColorBlocksToImage(ColorBlockFrame frame)
     {
         var lines = frame.Content.Split('\n');
         var width = lines.Max(l => StripAnsi(l).Length);
         var height = lines.Length * 2;
 
         var pixelSize = Math.Max(1, (int)(_options.Scale * 4));
-        var image = new Image<Rgba32>(width * pixelSize, height * pixelSize);
-        image.Mutate(ctx => ctx.Fill(_options.BackgroundColor));
+        var image = new PixelImage(width * pixelSize, height * pixelSize);
+        image.Clear(_options.BackgroundColor);
 
         for (var lineY = 0; lineY < lines.Length; lineY++)
         {
@@ -345,49 +276,11 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
 
                 for (var py = 0; py < pixelSize; py++)
                 for (var px = 0; px < pixelSize; px++)
-                    image[x * pixelSize + px, lineY * 2 * pixelSize + py] = ToRgba32(topColor);
+                    image[x * pixelSize + px, lineY * 2 * pixelSize + py] = topColor;
 
                 for (var py = 0; py < pixelSize; py++)
                 for (var px = 0; px < pixelSize; px++)
-                    image[x * pixelSize + px, (lineY * 2 + 1) * pixelSize + py] = ToRgba32(bottomColor);
-            }
-        }
-
-        return image;
-    }
-
-    private Image<Rgba32> RenderBrailleToImage(BrailleFrame frame)
-    {
-        var lines = frame.Content.Split('\n');
-        var charWidth = lines.Max(l => StripAnsi(l).Length);
-        var charHeight = lines.Length;
-
-        var pixelWidth = charWidth * 2;
-        var pixelHeight = charHeight * 4;
-
-        var dotSize = Math.Max(1, (int)(_options.Scale * 2));
-        var image = new Image<Rgba32>(pixelWidth * dotSize, pixelHeight * dotSize);
-        image.Mutate(ctx => ctx.Fill(_options.BackgroundColor));
-
-        for (var lineY = 0; lineY < lines.Length; lineY++)
-        {
-            var cells = ParseBrailleLine(lines[lineY]);
-            for (var x = 0; x < cells.Count; x++)
-            {
-                var (brailleChar, fgColor) = cells[x];
-                var dots = DecodeBraille(brailleChar);
-
-                for (var dy = 0; dy < 4; dy++)
-                for (var dx = 0; dx < 2; dx++)
-                    if (dots[dy, dx])
-                    {
-                        var px = (x * 2 + dx) * dotSize;
-                        var py = (lineY * 4 + dy) * dotSize;
-                        for (var iy = 0; iy < dotSize; iy++)
-                        for (var ix = 0; ix < dotSize; ix++)
-                            if (px + ix < image.Width && py + iy < image.Height)
-                                image[px + ix, py + iy] = ToRgba32(fgColor);
-                    }
+                    image[x * pixelSize + px, (lineY * 2 + 1) * pixelSize + py] = bottomColor;
             }
         }
 
@@ -397,9 +290,9 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
     private static readonly Regex AnsiOrCharRegex =
         new(@"\x1b\[([0-9;]*)m|([^\x1b])", RegexOptions.Compiled);
 
-    private List<(Color Top, Color Bottom)> ParseColorBlockLine(string line)
+    private List<(Rgba32 Top, Rgba32 Bottom)> ParseColorBlockLine(string line)
     {
-        var result = new List<(Color, Color)>();
+        var result = new List<(Rgba32, Rgba32)>();
         var currentFg = _options.ForegroundColor;
         var currentBg = _options.BackgroundColor;
 
@@ -426,27 +319,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         return result;
     }
 
-    private List<(char BrailleChar, Color FgColor)> ParseBrailleLine(string line)
-    {
-        var result = new List<(char, Color)>();
-        var currentFg = _options.ForegroundColor;
-
-        foreach (Match match in AnsiOrCharRegex.Matches(line))
-            if (match.Groups[1].Success)
-            {
-                var codes = match.Groups[1].Value.Split(';', StringSplitOptions.RemoveEmptyEntries);
-                currentFg = ParseAnsiCodes(codes, currentFg);
-            }
-            else if (match.Groups[2].Success)
-            {
-                var c = match.Groups[2].Value[0];
-                result.Add((c, currentFg));
-            }
-
-        return result;
-    }
-
-    private (Color Fg, Color Bg) ParseColorBlockCodes(string[] codes, Color currentFg, Color currentBg)
+    private (Rgba32 Fg, Rgba32 Bg) ParseColorBlockCodes(string[] codes, Rgba32 currentFg, Rgba32 currentBg)
     {
         for (var i = 0; i < codes.Length; i++)
         {
@@ -464,7 +337,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentFg = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentFg = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
 
@@ -475,7 +348,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentBg = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentBg = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
 
@@ -486,7 +359,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         return (currentFg, currentBg);
     }
 
-    private Color ParseAnsiCodes(string[] codes, Color currentColor)
+    private Rgba32 ParseAnsiCodes(string[] codes, Rgba32 currentColor)
     {
         if (codes.Length == 0) return _options.ForegroundColor;
 
@@ -505,7 +378,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentColor = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentColor = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
 
@@ -516,30 +389,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         return currentColor;
     }
 
-    private static bool[,] DecodeBraille(char c)
-    {
-        var dots = new bool[4, 2];
-        if (c < '\u2800' || c > '\u28FF')
-            return dots;
-
-        var pattern = c - '\u2800';
-        dots[0, 0] = (pattern & 0x01) != 0;
-        dots[1, 0] = (pattern & 0x02) != 0;
-        dots[2, 0] = (pattern & 0x04) != 0;
-        dots[0, 1] = (pattern & 0x08) != 0;
-        dots[1, 1] = (pattern & 0x10) != 0;
-        dots[2, 1] = (pattern & 0x20) != 0;
-        dots[3, 0] = (pattern & 0x40) != 0;
-        dots[3, 1] = (pattern & 0x80) != 0;
-        return dots;
-    }
-
-    private static Rgba32 ToRgba32(Color color)
-    {
-        return color.ToPixel<Rgba32>();
-    }
-
-    private void DrawColoredLine(Image<Rgba32> image, string line, int startX, int y, int charWidth, Font font)
+    private void DrawColoredLine(PixelImage image, string line, int startX, int y, int charWidth, Font font)
     {
         var segments = ParseAnsiColors(line);
         var x = startX;
@@ -548,7 +398,7 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
         {
             if (string.IsNullOrEmpty(text)) continue;
 
-            image.Mutate(ctx => ctx.DrawText(text, font, color, new PointF(x, y)));
+            image.Draw(ctx => ctx.DrawText(text, new TextOptions(font) { Origin = new Vector2(x, y) }, color));
             x += text.Length * charWidth;
         }
     }
@@ -556,9 +406,9 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
     private static readonly Regex AnsiColorRegex =
         new(@"\x1b\[([0-9;]*)m", RegexOptions.Compiled);
 
-    private List<(string Text, Color Color)> ParseAnsiColors(string text)
+    private List<(string Text, Rgba32 Color)> ParseAnsiColors(string text)
     {
-        var result = new List<(string Text, Color Color)>();
+        var result = new List<(string Text, Rgba32 Color)>();
         var currentColor = _options.ForegroundColor;
         var lastIndex = 0;
 
@@ -598,8 +448,8 @@ public sealed class StreamingGifWriter : IAsyncDisposable, IDisposable
                 SystemFonts.TryGet("monospace", out family))
                 return family.CreateFont(size);
 
-            var fallback = SystemFonts.Families.FirstOrDefault();
-            if (fallback.Name != null) return fallback.CreateFont(size);
+            var fallback = SystemFonts.FamilyNames.Select(SystemFonts.Get).FirstOrDefault();
+            if (fallback != null) return fallback.CreateFont(size);
         }
         catch
         {

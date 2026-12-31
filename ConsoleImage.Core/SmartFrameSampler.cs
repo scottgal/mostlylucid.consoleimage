@@ -3,8 +3,6 @@
 // Optimized for streaming: hash computation runs ahead of rendering
 
 using System.Collections.Concurrent;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 
 namespace ConsoleImage.Core;
 
@@ -85,7 +83,7 @@ public class SmartFrameSampler
     /// <param name="image">The frame image</param>
     /// <param name="renderFunc">Function to render the frame if needed</param>
     /// <returns>The rendered content (either freshly rendered or from cache)</returns>
-    public string ProcessFrame(Image<Rgba32> image, Func<Image<Rgba32>, string> renderFunc)
+    public string ProcessFrame(PixelImage image, Func<PixelImage, string> renderFunc)
     {
         Interlocked.Increment(ref _framesProcessed);
         Interlocked.Increment(ref _hashComputations);
@@ -196,7 +194,7 @@ public class SmartFrameSampler
     ///     Check if a frame should be skipped (without rendering).
     ///     Use this for timing decisions before committing to render.
     /// </summary>
-    public bool ShouldSkipFrame(Image<Rgba32> image)
+    public bool ShouldSkipFrame(PixelImage image)
     {
         var hash = FrameHasher.ComputeHash(image);
 
@@ -222,7 +220,7 @@ public class SmartFrameSampler
     /// <summary>
     ///     Get cached content for a similar frame if available.
     /// </summary>
-    public string? GetCachedContent(Image<Rgba32> image)
+    public string? GetCachedContent(PixelImage image)
     {
         var hash = FrameHasher.ComputeHash(image);
 

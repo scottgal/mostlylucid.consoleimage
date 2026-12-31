@@ -235,13 +235,13 @@ public class CalibrationHelperTests
 
         Assert.Equal(0.65f, settings.AsciiGamma);
         Assert.Equal(0.65f, settings.BlocksGamma);
-        Assert.Equal(0.5f, settings.BrailleGamma); // Braille uses brighter default
+        Assert.Equal(0.65f, settings.BrailleGamma);
     }
 
     [Theory]
     [InlineData(RenderMode.Ascii, 0.65f)]
     [InlineData(RenderMode.ColorBlocks, 0.65f)]
-    [InlineData(RenderMode.Braille, 0.5f)] // Braille uses brighter default
+    [InlineData(RenderMode.Braille, 0.65f)]
     [InlineData(RenderMode.Matrix, 0.65f)] // Matrix uses ASCII gamma
     public void CalibrationSettings_GetGamma_ReturnsCorrectDefault(RenderMode mode, float expected)
     {
@@ -280,7 +280,7 @@ public class CalibrationHelperTests
         // GetGamma should return mode-specific default when stored value is 0
         Assert.Equal(0.65f, settings.GetGamma(RenderMode.Ascii));
         Assert.Equal(0.65f, settings.GetGamma(RenderMode.ColorBlocks));
-        Assert.Equal(0.5f, settings.GetGamma(RenderMode.Braille)); // Braille uses brighter default
+        Assert.Equal(0.65f, settings.GetGamma(RenderMode.Braille));
     }
 
     [Fact]
@@ -297,7 +297,7 @@ public class CalibrationHelperTests
         // GetGamma should return mode-specific default for negative values
         Assert.Equal(0.65f, settings.GetGamma(RenderMode.Ascii));
         Assert.Equal(0.65f, settings.GetGamma(RenderMode.ColorBlocks));
-        Assert.Equal(0.5f, settings.GetGamma(RenderMode.Braille)); // Braille uses brighter default
+        Assert.Equal(0.65f, settings.GetGamma(RenderMode.Braille));
     }
 
     [Theory]
@@ -314,7 +314,7 @@ public class CalibrationHelperTests
         Assert.Equal(newValue, updated.GetGamma(mode));
 
         // Verify original is unchanged (immutability)
-        var expectedOriginal = mode == RenderMode.Braille ? 0.5f : 0.65f;
+        const float expectedOriginal = 0.65f;
         Assert.Equal(expectedOriginal, original.GetGamma(mode));
     }
 
@@ -391,7 +391,7 @@ public class CalibrationHelperTests
             // Gamma should return mode-specific defaults (not 0, which would break rendering)
             Assert.Equal(0.65f, loaded.GetGamma(RenderMode.Ascii));
             Assert.Equal(0.65f, loaded.GetGamma(RenderMode.ColorBlocks));
-            Assert.Equal(0.5f, loaded.GetGamma(RenderMode.Braille)); // Braille uses brighter default
+            Assert.Equal(0.65f, loaded.GetGamma(RenderMode.Braille));
         }
         finally
         {

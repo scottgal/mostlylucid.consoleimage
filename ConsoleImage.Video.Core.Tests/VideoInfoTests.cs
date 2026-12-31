@@ -100,5 +100,6 @@ public class VideoRenderModeTests
         Assert.Contains(VideoRenderMode.Ascii, modes);
         Assert.Contains(VideoRenderMode.ColorBlocks, modes);
         Assert.Contains(VideoRenderMode.Braille, modes);
+        Assert.Contains(VideoRenderMode.Matrix, modes);
     }
 }

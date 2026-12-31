@@ -5,8 +5,6 @@ using System.Text;
 using ConsoleImage.Core;
 using ConsoleImage.Core.Subtitles;
 using ConsoleImage.Player;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 
 namespace ConsoleImage.Video.Core;
 
@@ -35,7 +33,7 @@ public class VideoAnimationPlayer : IDisposable
     private int _lastConsoleHeight;
     private int _lastConsoleWidth;
     private string? _lastFrameContent;
-    private Image<Rgba32>? _lastRawFrame;
+    private PixelImage? _lastRawFrame;
     private string? _lastSubtitleContent;
     private string? _lastSubtitlePlainText;
 
@@ -153,7 +151,7 @@ public class VideoAnimationPlayer : IDisposable
         UpdateSubtitleRenderer();
 
         // Initialize smart frame sampler if enabled
-        if (_options.SamplingMode == FrameSamplingMode.Smart)
+        if (_options.SamplingMode == FrameSamplingMode.Smart && _options.RenderMode != VideoRenderMode.Matrix)
             _smartSampler = new SmartFrameSampler(_options.SmartSkipThreshold)
             {
                 DebugMode = _options.DebugMode
@@ -491,6 +489,8 @@ public class VideoAnimationPlayer : IDisposable
             var opts = _options.RenderOptions.Clone();
             opts.Width = _renderWidth;
             opts.Height = _renderHeight;
+            if (_options.RenderMode == VideoRenderMode.Matrix)
+                return new MatrixRenderer(opts, _options.Matrix);
             return new AsciiRenderer(opts);
         }
     }
@@ -498,12 +498,13 @@ public class VideoAnimationPlayer : IDisposable
     /// <summary>
     ///     Render a single frame to ASCII string.
     /// </summary>
-    private string RenderFrame(IDisposable renderer, Image<Rgba32> image)
+    private string RenderFrame(IDisposable renderer, PixelImage image)
     {
         return _options.RenderMode switch
         {
             VideoRenderMode.ColorBlocks => ((ColorBlockRenderer)renderer).RenderImage(image),
             VideoRenderMode.Braille => RenderBrailleFrame((BrailleRenderer)renderer, image),
+            VideoRenderMode.Matrix => ((MatrixRenderer)renderer).RenderImage(image).Content,
             _ => RenderAsciiFrame((AsciiRenderer)renderer, image)
         };
     }
@@ -511,7 +512,7 @@ public class VideoAnimationPlayer : IDisposable
     /// <summary>
     ///     Render braille frame with optional delta optimization.
     /// </summary>
-    private string RenderBrailleFrame(BrailleRenderer renderer, Image<Rgba32> image)
+    private string RenderBrailleFrame(BrailleRenderer renderer, PixelImage image)
     {
         // Use delta rendering if temporal stability is enabled
         if (_options.RenderOptions.EnableTemporalStability)
@@ -529,7 +530,7 @@ public class VideoAnimationPlayer : IDisposable
     /// <summary>
     ///     Render ASCII frame with color support.
     /// </summary>
-    private string RenderAsciiFrame(AsciiRenderer renderer, Image<Rgba32> image)
+    private string RenderAsciiFrame(AsciiRenderer renderer, PixelImage image)
     {
         var frame = renderer.RenderImage(image);
 
@@ -1118,7 +1119,7 @@ public class VideoAnimationPlayer : IDisposable
     /// </summary>
     private void SaveRawSnapshot()
     {
-        Image<Rgba32>? snapshot;
+        PixelImage? snapshot;
         lock (_rawFrameLock)
         {
             snapshot = _lastRawFrame?.Clone();
@@ -1164,7 +1165,7 @@ public class VideoAnimationPlayer : IDisposable
 
         try
         {
-            Image<Rgba32> image;
+            PixelImage image;
 
             // Render based on current mode
             if (_options.RenderMode == VideoRenderMode.Braille)

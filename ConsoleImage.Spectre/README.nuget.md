@@ -78,7 +78,7 @@ Digital rain effect overlay.
 ```csharp
 var matrixOpts = new MatrixOptions
 {
-    BaseColor = new Rgba32(0, 255, 0, 255),  // Classic green
+    BaseColor = new OneImage.Rgba32(0, 255, 0, 255),  // Classic green
     Density = 0.5f
 };
 var image = new MatrixImage("photo.jpg", matrixOptions: matrixOpts);

@@ -6,9 +6,9 @@ set -e
 
 echo "Building ConsoleImage for Linux..."
 
-# Ensure .NET 10 SDK is installed
+# Ensure .NET 11 SDK is installed
 if ! command -v dotnet &> /dev/null; then
-    echo "Installing .NET 10 SDK..."
+    echo "Installing .NET 11 SDK..."
     wget https://dot.net/v1/dotnet-install.sh -O dotnet-install.sh
     chmod +x dotnet-install.sh
     ./dotnet-install.sh --channel 10.0

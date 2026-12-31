@@ -1,9 +1,6 @@
 // UnifiedRenderer - Single entry point for all rendering operations
 // Eliminates duplicate code paths for different modes and output formats
 
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-
 namespace ConsoleImage.Core;
 
 /// <summary>
@@ -35,25 +32,27 @@ public class UnifiedRenderer : IDisposable
     /// </summary>
     public IAnimationFrame RenderFile(string path)
     {
-        return Mode switch
-        {
-            RenderMode.Braille => new BrailleRenderer(_options).RenderFileToFrame(path),
-            RenderMode.ColorBlocks => new ColorBlockRenderer(_options).RenderFileToFrame(path),
-            _ => RenderAsciiFile(path)
-        };
+        using var image = PixelImage.Load(path);
+        return RenderImage(image);
     }
 
     /// <summary>
     ///     Render a single image to a frame.
     /// </summary>
-    public IAnimationFrame RenderImage(Image<Rgba32> image)
+    public IAnimationFrame RenderImage(PixelImage image)
     {
-        return Mode switch
+        switch (Mode)
         {
-            RenderMode.Braille => new BrailleFrame(new BrailleRenderer(_options).RenderImage(image), 0),
-            RenderMode.ColorBlocks => new ColorBlockFrame(new ColorBlockRenderer(_options).RenderImage(image), 0),
-            _ => RenderAsciiImage(image)
-        };
+            case RenderMode.Matrix:
+                using (var matrix = new MatrixRenderer(_options)) return matrix.RenderImage(image);
+            case RenderMode.Braille:
+                using (var braille = new BrailleRenderer(_options)) return braille.RenderImageToFrame(image);
+            case RenderMode.ColorBlocks:
+                using (var blocks = new ColorBlockRenderer(_options))
+                    return new ColorBlockFrame(blocks.RenderImage(image), 0);
+            default:
+                return RenderAsciiImage(image);
+        }
     }
 
     /// <summary>
@@ -63,24 +62,20 @@ public class UnifiedRenderer : IDisposable
     {
         return Mode switch
         {
+            RenderMode.Matrix => RenderMatrixGif(path),
             RenderMode.Braille => RenderBrailleGif(path),
             RenderMode.ColorBlocks => RenderBlocksGif(path),
             _ => RenderAsciiGif(path)
         };
     }
 
-    private IAnimationFrame RenderAsciiFile(string path)
+    private List<IAnimationFrame> RenderMatrixGif(string path)
     {
-        using var renderer = new AsciiRenderer(_options);
-        var frame = renderer.RenderFile(path);
-        var darkThreshold = _options.Invert ? _options.DarkTerminalBrightnessThreshold : null;
-        var lightThreshold = !_options.Invert ? _options.LightTerminalBrightnessThreshold : null;
-        return new GenericFrame(
-            _options.UseColor ? frame.ToAnsiString(darkThreshold, lightThreshold) : frame.ToString(),
-            0);
+        using var renderer = new MatrixRenderer(_options);
+        return renderer.RenderGif(path).Cast<IAnimationFrame>().ToList();
     }
 
-    private IAnimationFrame RenderAsciiImage(Image<Rgba32> image)
+    private IAnimationFrame RenderAsciiImage(PixelImage image)
     {
         using var renderer = new AsciiRenderer(_options);
         var frame = renderer.RenderImage(image);
@@ -163,6 +158,9 @@ public class UnifiedRenderer : IDisposable
         foreach (var frame in frames)
             switch (mode)
             {
+                case RenderMode.Matrix when frame is MatrixFrame mf:
+                    writer.AddMatrixFrame(mf, mf.DelayMs);
+                    break;
                 case RenderMode.Braille when frame is BrailleFrame bf:
                     writer.AddBrailleFrame(bf, bf.DelayMs);
                     break;

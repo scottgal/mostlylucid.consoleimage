@@ -35,7 +35,7 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
     ///     Create a chunked transcriber for a video/audio file.
     /// </summary>
     /// <param name="inputPath">Path to video or audio file (or URL).</param>
-    /// <param name="modelSize">Whisper model size (tiny, base, small, medium, large).</param>
+    /// <param name="modelSize">Whisper model size (tiny, base, small, medium, large, turbo).</param>
     /// <param name="language">Language code (en, es, etc.) or "auto".</param>
     /// <param name="chunkDurationSeconds">Duration of each audio chunk (default: 30s).</param>
     /// <param name="bufferAheadSeconds">How far ahead to transcribe (default: 60s).</param>
@@ -102,6 +102,7 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
     ///     Whether all audio has been transcribed.
     /// </summary>
     public bool IsComplete { get; private set; }
+    public bool HasGaps { get; private set; }
 
     /// <summary>
     ///     The furthest timestamp that has been transcribed.
@@ -324,6 +325,7 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
                 // This handles temporary extraction issues or silent sections
                 if (_extractionFailures >= MaxExtractionRetries)
                 {
+                    HasGaps = true;
                     OnProgress?.Invoke(startTime, $"Skipping chunk after {_extractionFailures} failures");
                     LastTranscribedTime = startTime + _chunkDurationSeconds;
                     _extractionFailures = 0; // Reset for next chunk
@@ -349,6 +351,7 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
             {
                 OnProgress?.Invoke(startTime, $"Skipping silent chunk at {FormatTime(startTime)}");
                 LastTranscribedTime = startTime + actualDuration - (isFirstChunk ? 0 : OverlapSeconds);
+                if (actualDuration < extractDuration - 0.05) IsComplete = true;
                 return;
             }
 
@@ -361,6 +364,7 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
                 // Verify the audio file is valid before sending to Whisper
                 if (!File.Exists(chunkPath))
                 {
+                    HasGaps = true;
                     LastTranscribedTime = startTime + actualDuration;
                     return;
                 }
@@ -436,6 +440,7 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
             {
                 // Silent error - continue processing. Audio may have silent segments
                 // or other issues that cause transcription to fail for a chunk
+                HasGaps = true;
                 OnProgress?.Invoke(startTime, $"Chunk error: {ex.Message[..Math.Min(30, ex.Message.Length)]}");
             }
 
@@ -443,8 +448,8 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
             var newContentDuration = actualDuration - (isFirstChunk ? 0 : OverlapSeconds);
             LastTranscribedTime = startTime + Math.Max(newContentDuration, _chunkDurationSeconds * 0.3);
 
-            // Only mark complete if we got a very short chunk (likely at end of media)
-            if (newContentDuration < _chunkDurationSeconds * 0.3)
+            // FFmpeg decoded less than requested, allowing for WAV headers and rounding.
+            if (actualDuration < extractDuration - 0.05)
             {
                 IsComplete = true;
                 OnProgress?.Invoke(LastTranscribedTime, "Transcription complete");
@@ -563,7 +568,7 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
     ///     Fallback FFmpeg search when no path was provided via constructor.
     ///     Prefer passing a resolved path from FFmpegProvider at construction time.
     /// </summary>
-    private static string? FindFFmpegFallback()
+    internal static string? FindFFmpegFallback()
     {
         var candidates = new[]
         {
@@ -572,7 +577,7 @@ public class ChunkedTranscriber : ILiveSubtitleProvider, IAsyncDisposable
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "consoleimage",
                 "ffmpeg", "ffmpeg.exe"),
             "/usr/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg"
+            "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg"
         };
 
         foreach (var candidate in candidates)

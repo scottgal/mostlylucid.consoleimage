@@ -1,21 +1,20 @@
 using System.Text.RegularExpressions;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Core.Tests;
 
 public class ColorBlockRendererTests : IDisposable
 {
-    private readonly List<Image<Rgba32>> _disposableImages = new();
+    private readonly List<PixelImage> _disposableImages = new();
 
     public void Dispose()
     {
         foreach (var image in _disposableImages) image.Dispose();
     }
 
-    private Image<Rgba32> CreateTestImage(int width, int height, Rgba32 color)
+    private PixelImage CreateTestImage(int width, int height, Rgba32 color)
     {
-        var image = new Image<Rgba32>(width, height, color);
+        var image = new PixelImage(width, height, color);
         _disposableImages.Add(image);
         return image;
     }
@@ -50,7 +49,7 @@ public class ColorBlockRendererTests : IDisposable
             MaxHeight = 10
         });
 
-        var image = CreateTestImage(100, 100, Color.Red);
+        var image = CreateTestImage(100, 100, new Rgba32(255, 0, 0, 255));
         var output = renderer.RenderImage(image);
 
         Assert.NotNull(output);
@@ -67,7 +66,7 @@ public class ColorBlockRendererTests : IDisposable
             MaxHeight = 10
         });
 
-        var image = CreateTestImage(100, 100, Color.Gray);
+        var image = CreateTestImage(100, 100, new Rgba32(128, 128, 128, 255));
         var output = renderer.RenderImage(image);
 
         // Should contain half-block characters
@@ -89,7 +88,7 @@ public class ColorBlockRendererTests : IDisposable
             CharacterAspectRatio = 0.5f
         });
 
-        var image = CreateTestImage(500, 500, Color.Blue);
+        var image = CreateTestImage(500, 500, new Rgba32(0, 0, 255, 255));
         var output = renderer.RenderImage(image);
 
         var lines = output.Split('\n');
@@ -118,7 +117,7 @@ public class ColorBlockRendererTests : IDisposable
             CharacterAspectRatio = aspectRatio
         });
 
-        var image = CreateTestImage(200, 200, Color.Green);
+        var image = CreateTestImage(200, 200, new Rgba32(0, 128, 0, 255));
 
         var output1 = renderer1.RenderImage(image);
         var output2 = renderer2.RenderImage(image);
@@ -146,7 +145,7 @@ public class ColorBlockRendererTests : IDisposable
         });
 
         // Create image with transparent pixels
-        var image = new Image<Rgba32>(100, 100, new Rgba32(0, 0, 0, 0));
+        var image = new PixelImage(100, 100, new Rgba32(0, 0, 0, 0));
         _disposableImages.Add(image);
 
         var output = renderer.RenderImage(image);
@@ -164,7 +163,7 @@ public class ColorBlockRendererTests : IDisposable
             MaxHeight = 5
         });
 
-        var image = CreateTestImage(50, 50, Color.Purple);
+        var image = CreateTestImage(50, 50, new Rgba32(128, 0, 128, 255));
         var output = renderer.RenderImage(image);
 
         Assert.EndsWith("\x1b[0m", output.TrimEnd('\n'));
@@ -181,7 +180,7 @@ public class ColorBlockRendererTests : IDisposable
         });
 
         // Create an image that should result in known dimensions
-        var image = CreateTestImage(40, 40, Color.Yellow);
+        var image = CreateTestImage(40, 40, new Rgba32(255, 255, 0, 255));
         var output = renderer.RenderImage(image);
 
         var lines = output.Split('\n');
@@ -204,7 +203,7 @@ public class ColorBlockRendererTests : IDisposable
             MaxHeight = 50
         });
 
-        var image = CreateTestImage(200, 200, Color.Cyan);
+        var image = CreateTestImage(200, 200, new Rgba32(0, 255, 255, 255));
         var output = renderer.RenderImage(image);
 
         var lines = output.Split('\n');
@@ -236,7 +235,7 @@ public class ColorBlockRendererTests : IDisposable
             UseColor = false
         });
 
-        var image = CreateTestImage(100, 100, Color.Red); // Bright red
+        var image = CreateTestImage(100, 100, new Rgba32(255, 0, 0, 255)); // Bright red
 
         // Act
         var output = renderer.RenderImage(image);
@@ -280,7 +279,7 @@ public class ColorBlockRendererTests : IDisposable
             Gamma = 1.0f // No gamma correction
         });
 
-        var image = CreateTestImage(100, 100, new Rgba32(255, 0, 0)); // Pure red
+        var image = CreateTestImage(100, 100, new Rgba32(255, 0, 0, 255)); // Pure red
 
         // Act
         var output = renderer.RenderImage(image);
@@ -290,18 +289,18 @@ public class ColorBlockRendererTests : IDisposable
             "Pure red image should preserve color when UseColor is true");
     }
 
-    private Image<Rgba32> CreateRainbowImage(int width, int height)
+    private PixelImage CreateRainbowImage(int width, int height)
     {
-        var image = new Image<Rgba32>(width, height);
+        var image = new PixelImage(width, height);
         _disposableImages.Add(image);
 
         var colors = new[]
         {
-            new Rgba32(255, 0, 0), // Red
-            new Rgba32(0, 255, 0), // Green
-            new Rgba32(0, 0, 255), // Blue
-            new Rgba32(255, 255, 0), // Yellow
-            new Rgba32(255, 0, 255) // Magenta
+            new Rgba32(255, 0, 0, 255), // Red
+            new Rgba32(0, 255, 0, 255), // Green
+            new Rgba32(0, 0, 255, 255), // Blue
+            new Rgba32(255, 255, 0, 255), // Yellow
+            new Rgba32(255, 0, 255, 255) // Magenta
         };
 
         for (var y = 0; y < height; y++)
@@ -311,17 +310,17 @@ public class ColorBlockRendererTests : IDisposable
         return image;
     }
 
-    private Image<Rgba32> CreateColorBandsImage(int width, int height)
+    private PixelImage CreateColorBandsImage(int width, int height)
     {
         // Create horizontal bands of solid colors (won't average to grey when downsampled)
-        var image = new Image<Rgba32>(width, height);
+        var image = new PixelImage(width, height);
         _disposableImages.Add(image);
 
         var colors = new[]
         {
-            new Rgba32(255, 0, 0), // Red
-            new Rgba32(0, 255, 0), // Green
-            new Rgba32(0, 0, 255) // Blue
+            new Rgba32(255, 0, 0, 255), // Red
+            new Rgba32(0, 255, 0, 255), // Green
+            new Rgba32(0, 0, 255, 255) // Blue
         };
 
         var bandHeight = height / colors.Length;

@@ -71,205 +71,19 @@ graph TD
 
 The braille encoding follows the historical Braille system, where dots 1-6 form the original 6-dot Braille (used for letters), and dots 7-8 were added later for computer Braille. This explains the seemingly odd bit ordering - it preserves compatibility with traditional Braille text.
 
-## The Rendering Pipeline
+## The rendering pipeline
 
-```mermaid
-flowchart LR
-    A[Source Image] --> B[Resize to Target]
-    B --> C[Convert to Grayscale]
-    C --> D[Otsu Threshold]
-    D --> E[Atkinson Dither]
-    E --> F[Ring Sampling<br/>8D Vectors]
-    F --> G[SIMD Shape<br/>Matching]
-    G --> H[Apply Colors]
-    H --> I[Terminal Output]
+Each terminal cell needs two horizontal and four vertical samples. The renderer accounts for the character aspect ratio and resizes the image in linear light using Lanczos3. It composites transparency against the terminal background before measuring brightness.
 
-    style A stroke:#4a9eff
-    style D stroke:#ff6600
-    style E stroke:#ff6600
-    style F stroke:#9933ff
-    style G stroke:#9933ff
-    style H stroke:#00aa00
-```
+### Single-color Braille
 
-### Step 1: Intelligent Resizing
+On a dark background, ANSI color and greyscale use a fixed 8×8 Bayer pattern. Each pixel keeps its own threshold as the video moves. In monochrome, serpentine Floyd–Steinberg distributes the full interior error across four neighbors, reversing direction each row.
 
-For a terminal width of W characters and height of H characters, we need:
-- **Pixel width**: W × 2 (2 dots per character horizontally)
-- **Pixel height**: H × 4 (4 dots per character vertically)
-
-The aspect ratio compensation accounts for terminal fonts being taller than wide (typically 2:1).
-
-### Step 2: Optimal Thresholding with Otsu's Method
-
-The key challenge in braille rendering is deciding which dots to turn on. A naive approach might use a fixed threshold (e.g., 50% brightness), but this fails badly for images that are predominantly light or dark.
-
-**Otsu's method** finds the optimal threshold by maximizing the variance between foreground and background classes:
-
-```mermaid
-graph TB
-    subgraph "Otsu's Method"
-        H[Build Histogram] --> V[For Each Threshold t]
-        V --> W1["ω₀ = P(pixel < t)"]
-        V --> W2["ω₁ = P(pixel ≥ t)"]
-        W1 --> M1["μ₀ = mean of class 0"]
-        W2 --> M2["μ₁ = mean of class 1"]
-        M1 --> VAR["σ²_b = ω₀ω₁(μ₀-μ₁)²"]
-        M2 --> VAR
-        VAR --> MAX["Find t that maximizes σ²_b"]
-    end
-
-    style H stroke:#4a9eff
-    style VAR stroke:#ff6600
-    style MAX stroke:#00aa00
-```
-
-The algorithm:
-
-1. **Build a histogram** of pixel intensities (256 bins)
-2. **For each possible threshold** (0-255):
-   - Calculate the probability of each class (background/foreground)
-   - Calculate the mean intensity of each class
-   - Compute the between-class variance
-3. **Select the threshold** that maximizes between-class variance
-
-This automatically adapts to any image - dark images get low thresholds, bright images get high thresholds, and high-contrast images get thresholds right in the middle.
-
-```csharp
-private static byte ComputeOtsuThreshold(ReadOnlySpan<byte> grayPixels)
-{
-    // Build histogram
-    Span<int> histogram = stackalloc int[256];
-    foreach (var pixel in grayPixels)
-        histogram[pixel]++;
-
-    int total = grayPixels.Length;
-    float sumTotal = 0;
-    for (int i = 0; i < 256; i++)
-        sumTotal += i * histogram[i];
-
-    float sumBackground = 0;
-    int weightBackground = 0;
-    float maxVariance = 0;
-    byte optimalThreshold = 0;
-
-    for (int t = 0; t < 256; t++)
-    {
-        weightBackground += histogram[t];
-        if (weightBackground == 0) continue;
-
-        int weightForeground = total - weightBackground;
-        if (weightForeground == 0) break;
-
-        sumBackground += t * histogram[t];
-        float meanBackground = sumBackground / weightBackground;
-        float meanForeground = (sumTotal - sumBackground) / weightForeground;
-
-        float variance = (float)weightBackground * weightForeground
-                       * (meanBackground - meanForeground)
-                       * (meanBackground - meanForeground);
-
-        if (variance > maxVariance)
-        {
-            maxVariance = variance;
-            optimalThreshold = (byte)t;
-        }
-    }
-
-    return optimalThreshold;
-}
-```
-
-### Step 3: Atkinson Dithering
-
-After thresholding, we have a binary image, but hard edges create ugly banding. **Dithering** diffuses quantization error to neighboring pixels, creating the illusion of intermediate tones.
-
-We use **Atkinson dithering** (developed by Bill Atkinson for the original Macintosh) instead of the more common Floyd-Steinberg algorithm. Here's why:
-
-```mermaid
-graph LR
-    subgraph "Floyd-Steinberg (7+3+5+1=16)"
-        FS_X["X"] --> FS_R["7/16"]
-        FS_X --> FS_D["5/16"]
-        FS_X --> FS_DL["3/16"]
-        FS_X --> FS_DR["1/16"]
-    end
-
-    subgraph "Atkinson (1+1+1+1+1+1=6)"
-        AT_X["X"] --> AT_R1["1/8"]
-        AT_X --> AT_R2["1/8"]
-        AT_X --> AT_D["1/8"]
-        AT_X --> AT_DL["1/8"]
-        AT_X --> AT_DR["1/8"]
-        AT_X --> AT_D2["1/8"]
-    end
-
-    style FS_X stroke:#ff6600
-    style AT_X stroke:#00aa00
-```
-
-**Why Atkinson is better for braille:**
-
-| Aspect | Floyd-Steinberg | Atkinson |
-|--------|-----------------|----------|
-| Error diffused | 100% (16/16) | 75% (6/8) |
-| Spread pattern | 4 pixels | 6 pixels |
-| Result | Softer gradients | Higher contrast |
-| Best for | Photos | Line art, text |
-
-Atkinson deliberately discards 25% of the error, which:
-- Produces **sharper edges** (critical for small dot patterns)
-- Creates **more distinct light/dark regions**
-- Avoids the "muddy" look that Floyd-Steinberg can produce
-
-The Atkinson diffusion pattern:
-
-```
-        X   1   1
-    1   1   1
-        1
-
-(each "1" receives 1/8 of the error)
-```
-
-```csharp
-private static void ApplyAtkinsonDithering(Span<short> buffer, int width, int height, byte threshold)
-{
-    for (int y = 0; y < height; y++)
-    {
-        for (int x = 0; x < width; x++)
-        {
-            int idx = y * width + x;
-            short oldPixel = buffer[idx];
-            byte newPixel = oldPixel > threshold ? (byte)255 : (byte)0;
-            buffer[idx] = newPixel;
-
-            short error = (short)(oldPixel - newPixel);
-            short diffuse = (short)(error / 8);  // 1/8 of error
-
-            // Diffuse to 6 neighbors (only 6/8 = 75% of error)
-            if (x + 1 < width)
-                buffer[idx + 1] += diffuse;
-            if (x + 2 < width)
-                buffer[idx + 2] += diffuse;
-            if (y + 1 < height)
-            {
-                if (x > 0)
-                    buffer[idx + width - 1] += diffuse;
-                buffer[idx + width] += diffuse;
-                if (x + 1 < width)
-                    buffer[idx + width + 1] += diffuse;
-            }
-            if (y + 2 < height)
-                buffer[idx + width * 2] += diffuse;
-        }
-    }
-}
-```
+Use `--no-dither` for continuous shape matching. [Dual-color Braille](DUAL-COLOR.md) fits two colors and a pattern together.
 
 ## Vector Glyph Shape Matching
 
-After dithering produces a brightness field, we don't simply threshold each dot independently. Instead, we use **8-dimensional shape vector matching** to find the braille character whose dot pattern best represents each 2×4 pixel region. This is the same core idea behind the ASCII renderer's 6D shape matching (from Alex Harri's algorithm), adapted for braille's 8-dot grid.
+With diffusion disabled, the still-image renderer uses **8-dimensional shape vector matching** to find the braille character whose dot pattern best represents each 2×4 pixel region. This is the same core idea behind the ASCII renderer's 6D shape matching (from Alex Harri's algorithm), adapted for braille's 8-dot grid.
 
 ### Why Not Just Threshold Each Dot?
 
@@ -412,7 +226,7 @@ The shape matcher picks `⠻` because its dot pattern best approximates the cont
 
 | Aspect | ASCII (`CharacterMap`) | Braille (`BrailleCharacterMap`) |
 |--------|----------------------|-------------------------------|
-| **Vector dimensions** | 6D (3×2 staggered grid) | 8D (2×4 dot grid) |
+| **Vector dimensions** | 6D (2×3 area grid) | 8D (2×4 dot grid) |
 | **Character count** | 95 (printable ASCII) | 256 (all braille patterns) |
 | **Vector generation** | Font rendering (needs `.ttf`) | Mathematical (Unicode-defined) |
 | **Sampling method** | 37 points per circle, 6 circles | 13 points per dot, 8 dots |
@@ -424,184 +238,17 @@ The ASCII renderer uses a **KD-tree** for fast lookup among 95 characters in 6D 
 
 Both approaches share the same insight from Alex Harri's algorithm: represent visual patterns as vectors in a metric space, then find the nearest neighbor. The difference is that ASCII must render each font glyph to discover its shape, while braille patterns are defined by the Unicode standard and can be generated purely from the bit encoding.
 
-## Color Handling: The Hybrid Approach
+## Color and dot coverage
 
-Plain braille (white dots on black) works, but color adds tremendous visual impact. However, terminal colors present a challenge: we can only set **one foreground color** per character, but our braille character represents **up to 8 different source pixels**.
+Dark colors can disappear when both the number of dots and their foreground intensity fall in proportion to brightness. For example, 25% coverage with a 25% foreground gives only 6.25% average intensity on black.
 
-### The Naive Approach (and why it fails)
+For color on dark terminals, the strongest RGB channel raised to 0.85 sets the ordered dither coverage. The lit samples determine the foreground hue. Each dot covers a fraction of its nominal area. Measurements of ⣿ in Menlo, Monaco, Courier and Apple Symbols with macOS font fallback ranged from 16% to 23% of the cell. The renderer estimates 20% for a full glyph and scales it by the fraction of dots set. This is a fixed model, not detection of your terminal font.
 
-Averaging all 8 pixel colors produces a "solarized" look - colors mix into muddy browns and grays that don't match the source image.
+The renderer brightens the foreground up to 1.8× within channel headroom. It then uses the remaining space to match the gamma-adjusted mean color of the cell. With estimated ink fraction `a`, the approximate light balance per channel is `target² = a × foreground² + (1 − a) × background²`. Greyscale ANSI and monochrome retain their own paths. Brightness cutoffs are opt-in.
 
-### The Hybrid Solution
+## Video Optimization
 
-We only sample colors from pixels where dots are actually **lit**:
-
-```mermaid
-flowchart TD
-    A[2×4 Pixel Block] --> B{Which pixels<br/>are lit?}
-    B -->|"Dots 1,4,7"| C[Sample only those 3 pixels]
-    B -->|"Dots 2,3,5,6,8"| D[Sample only those 5 pixels]
-    C --> E[Average lit pixel colors]
-    D --> E
-    E --> F[Apply color boost]
-    F --> G[Set as foreground color]
-
-    style A stroke:#4a9eff
-    style B stroke:#ff6600
-    style E stroke:#00aa00
-    style F stroke:#00aa00
-```
-
-This ensures the displayed color matches what the user actually sees - the lit dots.
-
-```csharp
-private static Rgba32 ComputeHybridColor(
-    ReadOnlySpan<Rgba32> pixels,
-    ReadOnlySpan<byte> gray,
-    int brailleCode,
-    byte threshold)
-{
-    int totalR = 0, totalG = 0, totalB = 0;
-    int litCount = 0;
-
-    // Only sample colors from pixels that will be displayed as dots
-    for (int i = 0; i < 8; i++)
-    {
-        bool isLit = (brailleCode & (1 << GetBitPosition(i))) != 0;
-        if (isLit)
-        {
-            totalR += pixels[i].R;
-            totalG += pixels[i].G;
-            totalB += pixels[i].B;
-            litCount++;
-        }
-    }
-
-    if (litCount == 0)
-        return new Rgba32(0, 0, 0);
-
-    return new Rgba32(
-        (byte)(totalR / litCount),
-        (byte)(totalG / litCount),
-        (byte)(totalB / litCount));
-}
-```
-
-### Color Boosting
-
-Braille characters are inherently sparse - a character with only 2-3 dots lit appears dimmer than a solid block. To compensate, we apply **color boosting**:
-
-- **Saturation boost**: +25% (makes colors more vivid)
-- **Brightness boost**: +15% (compensates for sparse dots)
-
-```mermaid
-graph LR
-    A[Original Color] --> B[Convert to HSL]
-    B --> C["S × 1.25"]
-    C --> D["L × 1.15"]
-    D --> E[Convert to RGB]
-    E --> F[Boosted Color]
-
-    style A stroke:#4a9eff
-    style C stroke:#ff6600
-    style D stroke:#ff6600
-    style F stroke:#00aa00
-```
-
-The boost amount is configurable:
-
-```csharp
-private static Rgba32 BoostColor(Rgba32 color, float saturationBoost, float brightnessBoost)
-{
-    // Convert to HSL
-    float r = color.R / 255f;
-    float g = color.G / 255f;
-    float b = color.B / 255f;
-
-    float max = Math.Max(r, Math.Max(g, b));
-    float min = Math.Min(r, Math.Min(g, b));
-    float l = (max + min) / 2;
-    float s = 0;
-    float h = 0;
-
-    if (max != min)
-    {
-        float d = max - min;
-        s = l > 0.5f ? d / (2 - max - min) : d / (max + min);
-        // ... calculate hue
-    }
-
-    // Apply boosts
-    s = Math.Min(1f, s * saturationBoost);
-    l = Math.Min(1f, l * brightnessBoost);
-
-    // Convert back to RGB
-    return HslToRgb(h, s, l);
-}
-```
-
-## Video Optimization: Delta Rendering
-
-For animations and video, redrawing every character every frame is wasteful. Most frames only differ slightly from the previous one. **Delta rendering** tracks changes at the cell level:
-
-```mermaid
-sequenceDiagram
-    participant F1 as Frame N
-    participant F2 as Frame N+1
-    participant Out as Output
-
-    F1->>Out: Full render (all cells)
-    Note over F1,Out: ⣿⡇⢸⣿⡇⢸⣿
-    F2->>F2: Compare to previous
-    F2->>Out: Only changed cells
-    Note over F2,Out: Move to (3,2), output ⣏
-```
-
-The algorithm:
-
-1. **Store previous frame** in a cell buffer (character + color per cell)
-2. **For each cell in new frame**:
-   - Compare character AND color to previous
-   - If identical, skip (no output)
-   - If different, output cursor move + new character
-3. **Track cursor position** to minimize escape sequences
-
-```csharp
-public string RenderFrameDelta(Image<Rgba32> image, string[]? previousFrame)
-{
-    var currentFrame = RenderToGrid(image);
-    var output = new StringBuilder();
-
-    int lastOutputRow = -1;
-    int lastOutputCol = -1;
-
-    for (int row = 0; row < height; row++)
-    {
-        for (int col = 0; col < width; col++)
-        {
-            string cell = currentFrame[row * width + col];
-            string? prevCell = previousFrame?[row * width + col];
-
-            if (cell == prevCell)
-                continue;  // Skip unchanged cells
-
-            // Move cursor if needed
-            if (row != lastOutputRow || col != lastOutputCol)
-            {
-                output.Append($"\x1b[{row + 1};{col + 1}H");
-            }
-
-            output.Append(cell);
-            lastOutputRow = row;
-            lastOutputCol = col + 1;
-        }
-    }
-
-    return output.ToString();
-}
-```
-
-This optimization typically reduces output by **70-90%** for video content where most of the frame is static.
+Delta rendering compares each cell with the last one actually displayed. With `--dejitter`, the default `--color-threshold` is 4 channel levels. Small changes accumulate until an update is needed. Set the threshold to 0 for exact color comparisons.
 
 ## Performance Optimizations
 
@@ -670,21 +317,9 @@ For a 100×50 character output:
 
 Braille provides **8x the resolution** of ASCII and **4x the resolution** of color blocks.
 
-## Dual-Color Mode: Independent FG and BG Colors
+## Dual-color mode
 
-Standard braille assigns one foreground color per cell. **Dual-color mode** (`--dual`) also sets the ANSI background color, sampling it independently from the image's "dark" pixels. This bridges braille's resolution advantage with block mode's filled-color quality.
-
-### How It Differs from Standard Mode
-
-```
-Standard braille cell:         Dual-color braille cell:
-
-  FG = avg(lit dot pixels)       FG = avg(bright pixels, original brightness)
-  BG = terminal default          BG = avg(dark pixels, original brightness)
-  Character = dithered dots      Character = dithered dots (same algorithm)
-```
-
-The key design decision: the FG/BG color split uses the **original pre-dithered brightness** against an Otsu threshold, not the binary dithered values. Atkinson dithering creates spatially structured ON/OFF patterns that vary row by row — using those patterns for color grouping would produce horizontal banding artifacts. The original continuous brightness gives stable, content-driven splits.
+Dual mode chooses a dot pattern and two RGB means together for each 2×4 cell. It evaluates all 127 distinct nonempty partitions of the eight samples. This preserves small local edges and hue differences even when both colors fall on the same side of a global brightness threshold.
 
 ### Color Strategies
 
@@ -699,27 +334,31 @@ Four strategies control how FG and BG colors relate:
 
 ### Temporal Stability in Dual-Color
 
-Per-cell averaging of two independent pixel groups can produce fine-grained color values that shift slightly frame-to-frame. When `--stabilize` or `--colors N` is active, both FG and BG averages are re-quantized to a coarse grid after strategy application — matching what `PrecomputePixelData` already does to input colors.
+Dejitter checks both foreground and background. Use `--colors N` to request palette reduction separately.
 
 For the full documentation including sample images and usage examples, see [DUAL-COLOR.md](DUAL-COLOR.md).
 
 ---
 
-## Conclusion
+## Measuring tone fidelity
 
-The braille rendering technique combines several clever algorithms:
+On macOS, install NumPy and make Swift and FFmpeg available. Run the following against a video with fine detail.
 
-1. **Unicode braille encoding** packs 8 dots into each character
-2. **Otsu's method** automatically finds the optimal threshold
-3. **Atkinson dithering** creates smooth gradients with sharp edges
-4. **Concentric ring sampling** converts pixel regions to continuous 8D coverage vectors
-5. **SIMD shape vector matching** finds the closest braille pattern across all 256 candidates
-6. **Quantized caching** avoids redundant matching for similar pixel regions
-7. **Hybrid color sampling** matches displayed colors to lit dots
-8. **Color boosting** compensates for sparse dot patterns
-9. **Delta rendering** optimizes video/animation playback
+```bash
+python3 scripts/check-braille.py path/to/consoleimage path/to/video.mp4
+```
 
-The vector matching step (4–6) is what elevates braille output beyond simple thresholding. By treating each cell as an 8-dimensional shape problem, the renderer makes holistic decisions about dot patterns rather than independent per-pixel binary choices. This produces smoother edges, better detail preservation, and more temporally stable output for video.
+The check reads ANSI output at 80×22 cells and gamma 1. It rasterizes all 256 Braille masks with AppKit at 28 pixels and measures the ink in each dot region. Block mode uses ideal half cells. The tone error is the RMS error of cell-average luma. The detail score projects the rendered variation inside each cell onto the corresponding source variation. Unrelated noise gets no credit. A score of 100% indicates a matching contrast amplitude and does not imply a perfect image.
+
+In a 14-frame zoo clip, mean source luma was 104.22 on a 0–255 scale. The following results average the four fonts. Actual terminals vary in font fallback, antialiasing and line spacing.
+
+| Output | Mean luma | Cell tone RMSE | Detail |
+|---|---:|---:|---:|
+| Blocks | 105.06 | 4.51 | 44.15% |
+| Color Braille before compensation | 36.81 | 72.30 | 8.40% |
+| Color Braille with compensation | 103.09 | 1.91 | 10.55% |
+| Dual before contrast adjustment | 92.65 | 16.46 | 19.57% |
+| Dual with contrast adjustment | 98.01 | 10.41 | 44.83% |
 
 ## References
 

@@ -17,17 +17,7 @@
 
 ## What Is Dual-Color Mode?
 
-Standard braille rendering assigns a single foreground color to each character cell. The 8 dots within that cell share one color; the background defaults to the terminal's color. Dual-color mode assigns **independent colors to both the dot foreground and the cell background**, using the image's own pixel data for each.
-
-```
-Standard Braille:        Dual-Color Braille:
-
-  ⣿⡇⢸⣿               ⣿⡇⢸⣿
-  (FG only,            (FG = bright pixels,
-   BG = terminal)       BG = dark pixels)
-```
-
-The result bridges the gap between braille's crisp dot-pattern detail and block mode's smooth filled appearance. Gradients look smoother, shadows have depth, and the overall image quality is noticeably richer.
+Color Braille uses an ordered dot pattern with a background that compensates for the gaps between dots. Dual mode instead picks the pattern and two colors together from the eight source samples. This can preserve edges between two similarly bright colors.
 
 ---
 
@@ -55,47 +45,17 @@ consoleimage ./photos --dual --ds saturate
 
 ## How It Works
 
-### Standard Braille Pipeline
+### Choosing the mask and colors together
 
-In standard braille mode, each 2×4 pixel region produces:
-1. A braille character (which dots are ON) from Atkinson dithering
-2. A single foreground color averaged from the lit dot pixels
+A 2×4 cell has 256 possible masks. Swapping the foreground and background and flipping every bit gives the same eight samples. After removing duplicate and empty partitions, 127 choices remain.
 
-The terminal background shows through wherever dots are OFF.
+For each choice, the renderer takes the RGB mean of each group. It selects the split that minimizes squared RGB error across all eight samples. For example, alternating red and green columns can have nearly equal brightness. A brightness threshold can lose this boundary completely. The RGB fit preserves both colors and the column positions.
 
-### Dual-Color Pipeline
+The default strategy places the brighter group on the dots. Flat cells use a single color. The CLI uses gamma 1 in dual mode, and an explicit `--gamma` overrides it. Strategy and palette adjustments happen after fitting. Both regular and delta playback emit the selected background, including black.
 
-Dual-color mode extends this with a second color for the background:
+### What information is lost?
 
-```
-┌─────────────────────────────────────────────────────────┐
-│  2×4 pixel region                                       │
-│                                                         │
-│  1. Compute braille character via Atkinson dithering    │
-│                          ↓                              │
-│  2. Split pixels by original brightness vs Otsu threshold│
-│     · Bright pixels  → FG group → average → FG color   │
-│     · Dark pixels    → BG group → average → BG color   │
-│                          ↓                              │
-│  3. Apply color strategy (value / complement / etc.)    │
-│                          ↓                              │
-│  4. Emit: ESC[38;2;R;G;Bm  (FG)                        │
-│           ESC[48;2;R;G;Bm  (BG)                        │
-│           <braille char>                                │
-└─────────────────────────────────────────────────────────┘
-```
-
-### Why Original Brightness for Color Split?
-
-A critical detail: the FG/BG split uses the **original (pre-dithered)** pixel brightness against the Otsu threshold — not the binary dithered values. This avoids dithering-pattern banding.
-
-Atkinson dithering creates spatially structured patterns: error diffuses left-to-right and top-to-bottom, producing different ON/OFF distributions row-by-row. If those dithered binary values were used to determine color groups, adjacent braille character rows would get systematically different color mixes — producing horizontal banding artifacts. Using the original continuous brightness gives stable, content-driven splits.
-
-### Otsu Threshold for Balanced Splits
-
-Dual-color mode always uses **Otsu's method** to compute the FG/BG threshold. Otsu finds the threshold that maximizes the variance between two classes (bright and dark pixels), ensuring roughly equal representation of both FG and BG pixels per image. This means every cell has visible content in both the dots and the background fill — neither color dominates everywhere.
-
----
+A cell containing three or more distinct colors must approximate them with two. The fit models eight equal samples, while real terminal fonts draw dots smaller than the surrounding gaps. Font, terminal palette, gamma and temporal stabilization all affect the visible result. `--no-dither` changes single-color Braille only. Dual mode already operates on continuous RGB samples.
 
 ## Color Strategies
 
@@ -103,7 +63,7 @@ Control how FG and BG colors relate to each other with `--dual-strategy` (or `--
 
 ### `value` (default)
 
-FG = average color of naturally bright pixels, BG = average color of naturally dark pixels. No recoloring — both colors come directly from the source image.
+On a dark terminal the brighter group forms the dots. When the two group means differ by more than six luma levels, the renderer increases foreground intensity to compensate for sparse ink. If the brightest channel reaches its limit, the background can dim by up to 8% or six luma levels, whichever is smaller. Flat cells and nearly equal-luma boundaries keep their fitted colors. See [measured contrast and tone](BRAILLE-RENDERING.md#measuring-tone-fidelity).
 
 ```bash
 consoleimage photo.jpg -D --ds value
@@ -177,14 +137,7 @@ This is 6 bytes of color data per cell vs 3 bytes in standard mode — the outpu
 
 ### Color Stability (Flicker Reduction)
 
-For video and animations, dual-color mode participates in the same temporal stability system as standard braille. When `--stabilize` is enabled (or `--colors N` is set), both FG and BG colors are snapped to a coarse palette grid after averaging:
-
-```bash
-consoleimage movie.mp4 --dual --stabilize     # Snap colors to stability grid
-consoleimage movie.mp4 --dual --colors 64     # Limit to 64 colors palette
-```
-
-This prevents the small frame-to-frame drift in averaged per-cell colors that causes flicker.
+With `--dejitter`, a cell with the same pattern can retain its displayed foreground and background while channel differences stay within `--color-threshold` (default 4). The comparison uses the last displayed cell so gradual changes are preserved. Palette reduction is controlled separately by `--colors N`.
 
 ### Terminal Background Detection
 
@@ -192,10 +145,7 @@ Dual-color mode always emits an explicit ANSI background color for every cell �
 
 ### Performance
 
-Dual-color rendering adds minimal overhead vs standard braille:
-- One extra pass over the 8 pixels per cell (already loaded for the FG average)
-- One extra color strategy call per cell
-- ~2× ANSI output size (compresses well in `.cidz` files)
+The renderer skips the search for flat cells. For mixed cells it reuses subset sums across the 127 candidates and processes independent rows in parallel when enabled. The extra background escape codes increase output size. Repeated adjacent color pairs share an escape sequence.
 
 ---
 

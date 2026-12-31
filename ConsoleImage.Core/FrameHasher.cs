@@ -1,9 +1,6 @@
 // FrameHasher - Fast perceptual hashing for frame deduplication
 // Uses average hash (aHash) for quick similarity detection
 
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
 
 namespace ConsoleImage.Core;
 
@@ -19,7 +16,7 @@ public static class FrameHasher
     ///     Similar images will have similar hashes (low Hamming distance).
     ///     Returns (hash, averageBrightness) for additional similarity checking.
     /// </summary>
-    public static ulong ComputeHash(Image<Rgba32> image)
+    public static ulong ComputeHash(PixelImage image)
     {
         var (hash, _) = ComputeHashWithBrightness(image);
         return hash;
@@ -28,10 +25,10 @@ public static class FrameHasher
     /// <summary>
     ///     Compute hash with brightness info for better dark frame detection.
     /// </summary>
-    public static (ulong hash, int avgBrightness) ComputeHashWithBrightness(Image<Rgba32> image)
+    public static (ulong hash, int avgBrightness) ComputeHashWithBrightness(PixelImage image)
     {
         // Resize to 8x8 for hash computation
-        using var small = image.Clone(ctx => ctx.Resize(8, 8));
+        using var small = image.Resized(8, 8);
 
         // Compute average brightness
         long totalBrightness = 0;
@@ -94,7 +91,7 @@ public static class FrameHasher
     ///     0 = identical, 100 = completely different.
     ///     Faster than full hash comparison for adjacent frames.
     /// </summary>
-    public static int QuickDifferenceScore(Image<Rgba32> current, Image<Rgba32> previous)
+    public static int QuickDifferenceScore(PixelImage current, PixelImage previous)
     {
         // Sample a grid of pixels for quick comparison
         const int samples = 16; // 4x4 grid

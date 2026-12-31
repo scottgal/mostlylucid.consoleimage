@@ -2,7 +2,7 @@
 // Centralizes the standard luminance formula used across all renderers
 
 using System.Runtime.CompilerServices;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Core;
 

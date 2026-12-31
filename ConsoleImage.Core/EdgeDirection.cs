@@ -2,8 +2,6 @@
 // Edge-direction aware character selection
 // Reference: https://github.com/dijkstracula/Asciimatic
 
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 
 namespace ConsoleImage.Core;
 
@@ -38,7 +36,7 @@ public static class EdgeDirection
     /// <param name="outputHeight">Number of output rows (cells)</param>
     /// <returns>Tuple of (magnitudes, angles) arrays</returns>
     public static (float[,] magnitudes, float[,] angles) ComputeEdges(
-        Image<Rgba32> image, int outputWidth, int outputHeight)
+        PixelImage image, int outputWidth, int outputHeight)
     {
         var cellWidth = image.Width / outputWidth;
         var cellHeight = image.Height / outputHeight;
@@ -146,16 +144,11 @@ public static class EdgeDirection
             }
         }
 
-        // Normalize magnitudes to 0-1 range
-        float maxMag = 0;
-        foreach (var m in magnitudes)
-            if (m > maxMag)
-                maxMag = m;
-
-        if (maxMag > 0)
-            for (var y = 0; y < outputHeight; y++)
-            for (var x = 0; x < outputWidth; x++)
-                magnitudes[y, x] /= maxMag;
+        // Keep the scale absolute across frames. Dividing by the strongest
+        // edge turns a smooth gradient into a full-strength directional stroke.
+        for (var y = 0; y < outputHeight; y++)
+        for (var x = 0; x < outputWidth; x++)
+            magnitudes[y, x] = Math.Min(1, magnitudes[y, x] / 2);
 
         return (magnitudes, angles);
     }

@@ -8,8 +8,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.ClearProviders();
@@ -332,7 +330,7 @@ public sealed class ConsoleImageTools
 
         try
         {
-            using var image = Image.Load(path);
+            using var image = PixelImage.Load(path);
             var frameCount = image.Frames.Count;
 
             var info = new ImageInfo(
@@ -366,7 +364,7 @@ public sealed class ConsoleImageTools
         try
         {
             var fileInfo = new FileInfo(path);
-            using var image = Image.Load(path);
+            using var image = PixelImage.Load(path);
 
             var frameCount = image.Frames.Count;
             var isAnimated = frameCount > 1;
@@ -388,9 +386,9 @@ public sealed class ConsoleImageTools
             var aspectRatio = $"{image.Width / gcd}:{image.Height / gcd}";
 
             // Get pixel format info
-            var pixelType = image.PixelType;
-            var bitsPerPixel = pixelType.BitsPerPixel;
-            var pixelFormat = $"{pixelType.AlphaRepresentation?.ToString() ?? "NoAlpha"}, {bitsPerPixel}bpp";
+            var pixelType = image.ToImage().Format;
+            var bitsPerPixel = pixelType.BytesPerPixel * 8;
+            var pixelFormat = $"{pixelType.Alpha}, {bitsPerPixel}bpp";
 
             // Calculate megapixels
             var megaPixels = Math.Round(image.Width * image.Height / 1_000_000.0, 2);
@@ -405,15 +403,20 @@ public sealed class ConsoleImageTools
 
             // Get EXIF/metadata if available
             Dictionary<string, string>? metadata = null;
-            var exif = image.Metadata.ExifProfile;
-            if (exif != null && exif.Values.Any())
+            if (image.ToImage().Metadata.TryReadExif(out var exif) && exif != null)
             {
                 metadata = new Dictionary<string, string>();
-                foreach (var tag in exif.Values.Take(15)) // Limit to 15 tags
+                void AddTag(string name, object? tag)
                 {
-                    var value = tag.GetValue()?.ToString();
-                    if (!string.IsNullOrEmpty(value) && value.Length < 100) metadata[tag.Tag.ToString()] = value;
+                    if (tag?.ToString() is { Length: > 0 and < 100 } value) metadata[name] = value;
                 }
+                AddTag("Make", exif.Make);
+                AddTag("Model", exif.Model);
+                AddTag("Software", exif.Software);
+                AddTag("Orientation", exif.Orientation);
+                AddTag("DateTimeOriginal", exif.CaptureTime);
+                AddTag("PixelXDimension", exif.PixelWidth);
+                AddTag("PixelYDimension", exif.PixelHeight);
             }
 
             var info = new DetailedImageInfo(
@@ -747,9 +750,7 @@ public sealed class ConsoleImageTools
                 if (keyframeTimes.Count > maxFrames)
                     keyframeTimes = keyframeTimes.Take(maxFrames).ToList();
 
-                using var gif = new Image<Rgba32>(width, targetHeight);
-                var gifMeta = gif.Metadata.GetGifMetadata();
-                gifMeta.RepeatCount = 0;
+                var gif = new AnimationBuilder(width, targetHeight, 0);
 
                 var frameCount = 0;
                 foreach (var timestamp in keyframeTimes)
@@ -758,18 +759,14 @@ public sealed class ConsoleImageTools
                         CancellationToken.None);
                     if (frame != null)
                     {
-                        var frameMeta = frame.Frames.RootFrame.Metadata.GetGifMetadata();
-                        frameMeta.FrameDelay = 100; // 1 second between frames
-                        gif.Frames.AddFrame(frame.Frames.RootFrame);
+                        gif.Add(frame, 1000);
                         frame.Dispose();
                         frameCount++;
                     }
                 }
 
-                if (gif.Frames.Count > 1)
-                    gif.Frames.RemoveFrame(0);
 
-                await gif.SaveAsGifAsync(outputPath);
+                gif.SaveGif(outputPath);
 
                 var fileInfo = new FileInfo(outputPath);
                 var result = new ExtractFramesResult(true, outputPath, frameCount, width, targetHeight,
@@ -1628,7 +1625,7 @@ public sealed class ConsoleImageTools
 
         try
         {
-            using var image = Image.Load<Rgba32>(path);
+            using var image = PixelImage.Load(path);
             var (hash, avgBrightness) = FrameHasher.ComputeHashWithBrightness(image);
 
             string? comparisonHash = null;
@@ -1640,7 +1637,7 @@ public sealed class ConsoleImageTools
                 if (!File.Exists(comparePath))
                     return $"Error: Comparison file not found: {comparePath}";
 
-                using var compareImage = Image.Load<Rgba32>(comparePath);
+                using var compareImage = PixelImage.Load(comparePath);
                 var (hash2, _) = FrameHasher.ComputeHashWithBrightness(compareImage);
                 comparisonHash = $"0x{hash2:X16}";
                 hammingDistance = FrameHasher.HammingDistance(hash, hash2);

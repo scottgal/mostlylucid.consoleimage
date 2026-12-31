@@ -68,7 +68,7 @@ public static class SrtFormatter
 
     private static string FormatTimestamp(double seconds)
     {
-        var ts = TimeSpan.FromSeconds(seconds);
-        return $"{ts.Hours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2},{ts.Milliseconds:D3}";
+        var ts = TimeSpan.FromMilliseconds(Math.Round(seconds * 1000));
+        return $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2},{ts.Milliseconds:D3}";
     }
 }

@@ -16,7 +16,7 @@ public static class DocumentHandler
     public static async Task<int> HandleAsync(
         string path,
         float speed,
-        int loop,
+        int? loop,
         FileInfo? outputGif,
         int gifFontSize,
         float gifScale,
@@ -34,7 +34,7 @@ public static class DocumentHandler
 
             // Override settings if specified
             var effectiveSpeed = speed != 1.0f ? speed : doc.Settings.AnimationSpeedMultiplier;
-            var effectiveLoop = loop != 1 ? loop : doc.Settings.LoopCount;
+            var effectiveLoop = loop ?? doc.Settings.LoopCount;
 
             // GIF output mode - convert document to GIF
             if (outputGif != null)

@@ -2,8 +2,7 @@ using System.Text;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Jobs;
 using ConsoleImage.Core;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Benchmarks;
 
@@ -15,12 +14,12 @@ namespace ConsoleImage.Benchmarks;
 [SimpleJob]
 public class BrailleRendererBenchmarks
 {
-    private Image<Rgba32> _largeImage = null!;
-    private Image<Rgba32> _mediumImage = null!;
+    private PixelImage _largeImage = null!;
+    private PixelImage _mediumImage = null!;
     private CellData[,]? _previousCells;
     private BrailleRenderer _renderer = null!;
     private BrailleRenderer _rendererNoColor = null!;
-    private Image<Rgba32> _smallImage = null!;
+    private PixelImage _smallImage = null!;
 
     [GlobalSetup]
     public void Setup()
@@ -52,9 +51,9 @@ public class BrailleRendererBenchmarks
         _rendererNoColor.Dispose();
     }
 
-    private static Image<Rgba32> CreateTestImage(int width, int height)
+    private static PixelImage CreateTestImage(int width, int height)
     {
-        var image = new Image<Rgba32>(width, height);
+        var image = new PixelImage(width, height);
 
         // Create a gradient pattern for realistic benchmarking
         image.ProcessPixelRows(accessor =>

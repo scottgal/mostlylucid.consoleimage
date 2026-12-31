@@ -1,3 +1,4 @@
+using ConsoleImage.Core.Subtitles;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -82,57 +83,58 @@ public static class YtdlpProvider
         return ValidBrowserNames.Contains(browserName.Trim());
     }
 
-    /// <summary>
-    ///     Build safe cookie arguments for yt-dlp commands.
-    ///     Validates inputs to prevent command injection attacks.
-    /// </summary>
-    /// <param name="cookiesFromBrowser">Browser name (must be in whitelist).</param>
-    /// <param name="cookiesFile">Path to cookies file (must exist and be a valid path).</param>
-    /// <returns>Safe cookie arguments string, or empty if invalid/not provided.</returns>
-    private static string BuildSafeCookieArgs(string? cookiesFromBrowser, string? cookiesFile)
+    private static ProcessStartInfo CreateCommand(string executable, string url, string? browser,
+        string? cookiesFile, params string[] options)
     {
-        // Browser cookies - validate against whitelist
-        if (!string.IsNullOrEmpty(cookiesFromBrowser))
+        var info = new ProcessStartInfo(executable)
         {
-            var browser = cookiesFromBrowser.Trim();
-            if (IsValidBrowserName(browser)) return $"--cookies-from-browser {browser} ";
-
-            // Invalid browser name - log warning and skip
-            Console.Error.WriteLine(
-                $"Warning: Invalid browser name '{browser}'. Valid options: {string.Join(", ", ValidBrowserNames)}");
-            return "";
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        var args = info.ArgumentList;
+        args.Add("--ignore-config");
+        args.Add("--no-playlist");
+        // Deno remains yt-dlp's first choice. Enable an installed Node as a fallback.
+        if ((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Any(dir => Path.IsPathFullyQualified(dir) &&
+                        File.Exists(Path.Combine(dir, OperatingSystem.IsWindows() ? "node.exe" : "node"))))
+        {
+            args.Add("--js-runtimes");
+            args.Add("node");
         }
-
-        // Cookies file - validate path exists and is not suspicious
-        if (!string.IsNullOrEmpty(cookiesFile))
+        if (!string.IsNullOrWhiteSpace(browser))
         {
-            var path = cookiesFile.Trim();
-
-            // Reject paths with shell metacharacters (command injection prevention)
-            if (ContainsShellMetacharacters(path))
+            if (IsValidBrowserName(browser.Trim()))
             {
-                Console.Error.WriteLine("Warning: Cookies file path contains invalid characters.");
-                return "";
+                args.Add("--cookies-from-browser");
+                args.Add(browser.Trim().ToLowerInvariant());
             }
-
-            // Verify file exists
-            if (File.Exists(path)) return $"--cookies \"{path}\" ";
-
-            Console.Error.WriteLine($"Warning: Cookies file not found: {path}");
+            else Console.Error.WriteLine("Warning: Invalid browser name for yt-dlp.");
         }
-
-        return "";
+        else if (!string.IsNullOrWhiteSpace(cookiesFile))
+        {
+            if (File.Exists(cookiesFile))
+            {
+                args.Add("--cookies");
+                args.Add(Path.GetFullPath(cookiesFile));
+            }
+            else Console.Error.WriteLine("Warning: Cookies file not found.");
+        }
+        foreach (var option in options) args.Add(option);
+        args.Add("--");
+        args.Add(url);
+        return info;
     }
 
-    /// <summary>
-    ///     Check if a string contains shell metacharacters that could be used for command injection.
-    /// </summary>
-    private static bool ContainsShellMetacharacters(string input)
-    {
-        // These characters can be used for command injection in shells
-        var dangerous = new[] { '|', '&', ';', '$', '`', '(', ')', '{', '}', '<', '>', '\n', '\r' };
-        return input.IndexOfAny(dangerous) >= 0;
-    }
+    private static CancellationTokenRegistration KillOnCancellation(Process process, CancellationToken ct)
+        => ct.Register(() =>
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { } // Already exited.
+            catch (System.ComponentModel.Win32Exception) { }
+        });
 
     /// <summary>
     ///     Gets path to yt-dlp executable, downloading if necessary.
@@ -302,28 +304,16 @@ public static class YtdlpProvider
             ? $"best[height<={maxHeight}][protocol!*=m3u8]/bestvideo[height<={maxHeight}][protocol!*=m3u8]+bestaudio[protocol!*=m3u8]/best[height<={maxHeight}]/best"
             : "best[protocol!*=m3u8]/bestvideo[protocol!*=m3u8]+bestaudio[protocol!*=m3u8]/best";
 
-        // Build cookie arguments (validated to prevent command injection)
-        var cookieArgs = BuildSafeCookieArgs(cookiesFromBrowser, cookiesFile);
-
-        // Single invocation: --print title emits the title first, -g emits one URL
-        // per selected format. A separate --get-title run would double extraction
-        // latency (~15s each against YouTube), freezing startup.
-        var args = $"{cookieArgs}--print title -g -f \"{format}\" --no-warnings --no-playlist \"{youtubeUrl}\"";
-
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = ytdlp,
-                Arguments = args,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
+            var startInfo = CreateCommand(ytdlp, youtubeUrl, cookiesFromBrowser, cookiesFile,
+                // Some combined formats advertise a URL that returns HTTP 403.
+                // Probe candidates so yt-dlp can fall back to separate working streams.
+                "--check-formats", "--print", "%(title)j", "-g", "-f", format);
             using var process = new Process { StartInfo = startInfo };
+            ct.ThrowIfCancellationRequested();
             process.Start();
+            using var cancellation = KillOnCancellation(process, ct);
 
             var outputTask = process.StandardOutput.ReadToEndAsync(ct);
             var errorTask = process.StandardError.ReadToEndAsync(ct);
@@ -343,10 +333,12 @@ public static class YtdlpProvider
             if (lines.Length == 0)
                 return null;
 
-            // URLs contain "://"; the title is the first non-URL line (tolerant of
-            // an empty title line, which would otherwise shift the URL parsing).
-            var urls = lines.Where(l => l.Contains("://")).Select(l => l.Trim()).ToArray();
-            var title = lines.FirstOrDefault(l => !l.Contains("://"))?.Trim();
+            // JSON quoting keeps titles with URLs or line breaks out of the stream list.
+            var urls = lines.Select(line => line.Trim()).Where(line =>
+                Uri.TryCreate(line, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https").ToArray();
+            var titleLine = lines.FirstOrDefault(line => line.StartsWith('"'));
+            using var titleJson = titleLine == null ? null : System.Text.Json.JsonDocument.Parse(titleLine);
+            var title = titleJson?.RootElement.GetString();
             if (urls.Length == 0)
                 return null;
 
@@ -389,59 +381,36 @@ public static class YtdlpProvider
             return null;
 
         var lang = preferredLanguage ?? "en";
-        Directory.CreateDirectory(outputDirectory);
-
-        // Extract video ID for output filename
         var videoId = ExtractVideoId(youtubeUrl) ?? "video";
-        var outputTemplate = Path.Combine(outputDirectory, $"{videoId}.%(ext)s");
-
-        // Build cookie arguments (validated to prevent command injection)
-        var cookieArgs = BuildSafeCookieArgs(cookiesFromBrowser, cookiesFile);
-
-        // Try to download subtitles (prefer manual subs, fall back to auto-generated)
-        var args =
-            $"{cookieArgs}--skip-download --write-sub --write-auto-sub --sub-lang \"{lang}\" --sub-format srt --convert-subs srt -o \"{outputTemplate}\" --no-warnings --no-playlist \"{youtubeUrl}\"";
+        // Isolate each request so a failed download cannot return stale or wrong-language captions.
+        var directory = Directory.CreateDirectory(Path.Combine(outputDirectory, Guid.NewGuid().ToString("N"))).FullName;
+        var outputTemplate = Path.Combine(directory, $"{videoId}.%(ext)s");
 
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = ytdlp,
-                Arguments = args,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = outputDirectory
-            };
-
+            var startInfo = CreateCommand(ytdlp, youtubeUrl, cookiesFromBrowser, cookiesFile,
+                "--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", lang,
+                "--sub-format", "srt/vtt/best", "--convert-subs", "srt", "-o", outputTemplate);
             using var process = new Process { StartInfo = startInfo };
+            ct.ThrowIfCancellationRequested();
             process.Start();
+            using var cancellation = KillOnCancellation(process, ct);
 
             var outputTask = process.StandardOutput.ReadToEndAsync(ct);
             var errorTask = process.StandardError.ReadToEndAsync(ct);
 
             await process.WaitForExitAsync(ct);
 
-            // yt-dlp may return non-zero even when subtitles are downloaded
-            // Check for actual subtitle file
+            await outputTask;
+            var error = await errorTask;
+            // A conversion failure can leave a usable native WebVTT track.
+            foreach (var extension in new[] { "srt", "vtt" })
+                foreach (var file in Directory.EnumerateFiles(directory, $"{videoId}.*{extension}"))
+                    if (new FileInfo(file).Length > 0 &&
+                        (await SubtitleParser.ParseAsync(file, ct)).Entries.Count > 0)
+                        return file;
 
-            // Look for downloaded subtitle file
-            var possiblePaths = new[]
-            {
-                Path.Combine(outputDirectory, $"{videoId}.{lang}.srt"),
-                Path.Combine(outputDirectory, $"{videoId}.srt")
-            };
-
-            foreach (var path in possiblePaths)
-                if (File.Exists(path))
-                    return path;
-
-            // Search for any .srt file with the video ID
-            var srtFiles = Directory.GetFiles(outputDirectory, $"{videoId}*.srt");
-            if (srtFiles.Length > 0)
-                return srtFiles[0];
-
+            if (process.ExitCode != 0) Console.Error.WriteLine($"yt-dlp subtitles: {error}");
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -454,7 +423,7 @@ public static class YtdlpProvider
     /// <summary>
     ///     Extract video ID from a YouTube URL.
     /// </summary>
-    private static string? ExtractVideoId(string url)
+    public static string? ExtractVideoId(string url)
     {
         // Match patterns:
         // https://www.youtube.com/watch?v=VIDEO_ID
@@ -488,7 +457,7 @@ public static class YtdlpProvider
 
     private static string? FindInPath()
     {
-        var names = new[] { "yt-dlp", "yt-dlp.exe", "youtube-dl", "youtube-dl.exe" };
+        var names = new[] { "yt-dlp", "yt-dlp.exe" };
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
 
         foreach (var name in names)
@@ -677,6 +646,36 @@ public static class YtdlpProvider
         return "win-x64";
     }
 
+    private static string DownloadFormat(int? height) => height.HasValue
+        ? $"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/best[height<={height}][ext=mp4]/best[ext=mp4]/best"
+        : "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best";
+
+    /// <summary>
+    /// Let yt-dlp own the final move. A short playback can exit before the merge completes,
+    /// so neither progress pipes nor a managed continuation can be required to finish it.
+    /// </summary>
+    public static void StartCacheDownload(string url, string path, int height, string? browser,
+        string? cookies, string? ytdlpPath)
+    {
+        var executable = ytdlpPath ?? FindInPath() ?? FindInCache();
+        if (executable == null) return;
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        var info = CreateCommand(executable, url, browser, cookies,
+            "--quiet", "--no-warnings", "--no-progress", "--check-formats",
+            "-f", DownloadFormat(height), "--merge-output-format", "mp4",
+            "--paths", $"home:{directory}", "--paths", $"temp:{Path.Combine(directory, "pending")}",
+            "-o", Path.GetFileName(path));
+        info.RedirectStandardOutput = info.RedirectStandardError = false;
+        try
+        {
+            using var process = Process.Start(info);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            Console.Error.WriteLine($"Could not start video caching: {ex.Message}");
+        }
+    }
+
     /// <summary>
     ///     Download a YouTube video to a local file for caching.
     /// </summary>
@@ -695,70 +694,45 @@ public static class YtdlpProvider
         IProgress<(string Status, double Progress)>? progress = null,
         string? cookiesFromBrowser = null,
         string? cookiesFile = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? ytdlpPath = null)
     {
-        var ytdlp = FindInPath() ?? FindInCache();
+        var ytdlp = ytdlpPath ?? FindInPath() ?? FindInCache();
         if (ytdlp == null)
             return false;
 
-        // Build format selector
-        var format = maxHeight.HasValue
-            ? $"bestvideo[height<={maxHeight}][ext=mp4]+bestaudio[ext=m4a]/best[height<={maxHeight}][ext=mp4]/best[ext=mp4]/best"
-            : "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best";
-
-        // Build cookie arguments
-        var cookieArgs = BuildSafeCookieArgs(cookiesFromBrowser, cookiesFile);
+        var format = DownloadFormat(maxHeight);
 
         // Ensure output directory exists
         var dir = Path.GetDirectoryName(outputPath);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        // Download to a .part file and rename on success. IsVideoCached treats any
-        // non-empty file as a complete cache entry, so an interrupted download must
-        // never leave a partial file at the final path. yt-dlp also resumes .part
-        // files, so retries pick up where the previous attempt stopped.
-        var partPath = outputPath + ".part";
-
-        // Build yt-dlp command
-        var args =
-            $"{cookieArgs}-f \"{format}\" --merge-output-format mp4 --no-warnings --no-playlist -o \"{partPath}\" \"{youtubeUrl}\"";
-
+        // Keep the real extension last so yt-dlp and FFmpeg agree on the merged filename.
+        var partPath = Path.ChangeExtension(outputPath, ".part.mp4");
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = ytdlp,
-                Arguments = args,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
+            var startInfo = CreateCommand(ytdlp, youtubeUrl, cookiesFromBrowser, cookiesFile,
+                "--check-formats", "-f", format, "--merge-output-format", "mp4", "--newline", "--progress", "-o", partPath);
             using var process = new Process { StartInfo = startInfo };
+            ct.ThrowIfCancellationRequested();
             process.Start();
+            using var cancellation = KillOnCancellation(process, ct);
 
-            // Monitor stderr for progress
-            var progressRegex = new Regex(@"\[download\]\s+(\d+(?:\.\d+)?)%", RegexOptions.Compiled);
-
-            var stderrTask = Task.Run(async () =>
+            var errorTask = process.StandardError.ReadToEndAsync(ct);
+            var progressRegex = new Regex(@"\[download\]\s+(\d+(?:\.\d+)?)%");
+            while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
             {
-                string? line;
-                while ((line = await process.StandardError.ReadLineAsync(ct)) != null)
-                    if (progress != null)
-                    {
-                        var match = progressRegex.Match(line);
-                        if (match.Success && double.TryParse(match.Groups[1].Value, out var pct))
-                            progress.Report(($"Downloading: {pct:F0}%", pct / 100.0));
-                    }
-            }, ct);
-
-            await process.StandardOutput.ReadToEndAsync(ct);
-            await stderrTask;
+                if (progress == null) continue;
+                var match = progressRegex.Match(line);
+                if (match.Success && double.TryParse(match.Groups[1].Value,
+                        System.Globalization.CultureInfo.InvariantCulture, out var pct))
+                    progress.Report(($"Downloading: {pct:F0}%", pct / 100.0));
+            }
             await process.WaitForExitAsync(ct);
-
-            var success = process.ExitCode == 0 && File.Exists(partPath);
+            var error = await errorTask;
+            var success = process.ExitCode == 0 && new FileInfo(partPath) is { Exists: true, Length: > 0 };
+            if (!success) Console.Error.WriteLine($"yt-dlp download: {error}");
             if (success)
                 File.Move(partPath, outputPath, true);
 

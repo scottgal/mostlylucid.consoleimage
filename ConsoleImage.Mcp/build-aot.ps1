@@ -37,7 +37,7 @@ try
 {
     dotnet publish -c Release -r $Runtime --self-contained
 
-    $outputDir = "bin\Release\net10.0\$Runtime\publish"
+    $outputDir = "bin\Release\net11.0\$Runtime\publish"
     if (Test-Path $outputDir)
     {
         $exeName = if ($Runtime -like "win-*")

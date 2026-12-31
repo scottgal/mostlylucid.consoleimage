@@ -4,9 +4,7 @@
 
 using System.Buffers;
 using System.Text;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OneImage;
 
 namespace ConsoleImage.Core;
 
@@ -53,7 +51,7 @@ public class ColorBlockRenderer : IDisposable
     /// </summary>
     public string RenderFile(string path)
     {
-        using var image = Image.Load<Rgba32>(path);
+        using var image = PixelImage.Load(path);
         return RenderImage(image);
     }
 
@@ -62,14 +60,14 @@ public class ColorBlockRenderer : IDisposable
     /// </summary>
     public string RenderStream(Stream stream)
     {
-        using var image = Image.Load<Rgba32>(stream);
+        using var image = PixelImage.Load(stream);
         return RenderImage(image);
     }
 
     /// <summary>
     ///     Render image to colored block output
     /// </summary>
-    public string RenderImage(Image<Rgba32> image)
+    public string RenderImage(PixelImage image)
     {
         // For half-block rendering, each character represents 2 pixels vertically
         // Calculate output dimensions in PIXELS (not characters)
@@ -79,15 +77,7 @@ public class ColorBlockRenderer : IDisposable
         if (pixelHeight % 2 != 0) pixelHeight++;
 
         // Resize image to target pixel dimensions
-        using var resized = image.Clone(ctx =>
-        {
-            ctx.Resize(new ResizeOptions
-            {
-                Size = new Size(pixelWidth, pixelHeight),
-                Mode = ResizeMode.Stretch,
-                Sampler = KnownResamplers.Lanczos3
-            });
-        });
+        using var resized = image.Resized(pixelWidth, pixelHeight);
 
         return RenderPixels(resized);
     }
@@ -107,7 +97,7 @@ public class ColorBlockRenderer : IDisposable
         return (width, Math.Max(2, height));
     }
 
-    private string RenderPixels(Image<Rgba32> image)
+    private string RenderPixels(PixelImage image)
     {
         var charRows = image.Height / 2;
         var width = image.Width;
@@ -300,7 +290,7 @@ public class ColorBlockRenderer : IDisposable
     /// </summary>
     public IReadOnlyList<ColorBlockFrame> RenderGif(string path)
     {
-        using var image = Image.Load<Rgba32>(path);
+        using var image = PixelImage.Load(path);
         return RenderGifFramesInternal(image);
     }
 
@@ -309,7 +299,7 @@ public class ColorBlockRenderer : IDisposable
     /// </summary>
     public IReadOnlyList<ColorBlockFrame> RenderGifStream(Stream stream)
     {
-        using var image = Image.Load<Rgba32>(stream);
+        using var image = PixelImage.Load(stream);
         return RenderGifFramesInternal(image);
     }
 
@@ -318,7 +308,7 @@ public class ColorBlockRenderer : IDisposable
     /// </summary>
     public List<ColorBlockFrame> RenderGifFrames(string path)
     {
-        using var image = Image.Load<Rgba32>(path);
+        using var image = PixelImage.Load(path);
         return RenderGifFramesInternal(image);
     }
 
@@ -327,11 +317,11 @@ public class ColorBlockRenderer : IDisposable
     /// </summary>
     public List<ColorBlockFrame> RenderGifFrames(Stream stream)
     {
-        using var image = Image.Load<Rgba32>(stream);
+        using var image = PixelImage.Load(stream);
         return RenderGifFramesInternal(image);
     }
 
-    private List<ColorBlockFrame> RenderGifFramesInternal(Image<Rgba32> image)
+    private List<ColorBlockFrame> RenderGifFramesInternal(PixelImage image)
     {
         var frames = new List<ColorBlockFrame>();
 
@@ -340,7 +330,7 @@ public class ColorBlockRenderer : IDisposable
 
         for (var i = 0; i < image.Frames.Count; i += frameStep)
         {
-            using var frameImage = image.Frames.CloneFrame(i);
+            using var frameImage = image.CloneFrame(i);
 
             var delayMs = FrameTiming.GetFrameDelayMs(image.Frames[i]);
             // Adjust delay to account for skipped frames

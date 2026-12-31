@@ -6,10 +6,10 @@ using ConsoleImage.Core;
 using ConsoleImage.Player;
 using ConsoleImage.Spectre;
 using ConsoleImage.Video.Core;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 // Test image path - using a sample from the repo
-var testImage = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "samples", "earth_ascii.gif");
+var testImage = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "samples", "moviebill-logo.gif");
 var testGif = testImage; // Same file works for both
 
 Console.WriteLine("=== Documentation API Verification ===\n");

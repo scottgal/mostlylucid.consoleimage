@@ -1,11 +1,15 @@
 # mostlylucid.consoleimage
 
-High-quality ASCII art renderer for .NET 10 using shape-matching algorithm.
+High-quality ASCII art renderer for .NET 11 using shape-matching algorithm.
 
 [![NuGet](https://img.shields.io/nuget/v/mostlylucid.consoleimage.svg)](https://www.nuget.org/packages/mostlylucid.consoleimage/)
 [![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](https://unlicense.org)
 
 **[Full documentation with examples and demos on GitHub](https://github.com/scottgal/mostlylucid.consoleimage)**
+
+## Image API
+
+Use `PixelImage.Load(path)` for files and `PixelImage.LoadPixelData(bytes, width, height)` for RGBA frames. The rendering APIs now take `ConsoleImage.Core.PixelImage` and use the `OneImage.Rgba32` and `OneImage.Rgb24` pixel types. Existing image API callers need to migrate and recompile.
 
 ## Features
 
@@ -79,7 +83,7 @@ Iconic falling code effect with authentic color scheme (white heads fading to gr
 var options = new RenderOptions { MaxWidth = 80 };
 var matrixOpts = new MatrixOptions
 {
-    BaseColor = new Rgba32(0, 255, 65, 255),  // Classic green
+    BaseColor = new OneImage.Rgba32(0, 255, 65, 255),  // Classic green
     Density = 0.5f,
     SpeedMultiplier = 1.0f,
     TargetFps = 20,

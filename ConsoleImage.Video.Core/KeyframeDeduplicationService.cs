@@ -1,7 +1,6 @@
 using System.Numerics;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OneImage;
+using ConsoleImage.Core;
 
 namespace ConsoleImage.Video.Core;
 
@@ -32,7 +31,7 @@ public class KeyframeDeduplicationService
     /// <param name="ct">Cancellation token</param>
     /// <returns>List of unique frame candidates with dHash values</returns>
     public async Task<List<KeyframeCandidate>> FilterSimilarFramesAsync(
-        IEnumerable<(double Timestamp, Image<Rgba32> Image)> frames,
+        IEnumerable<(double Timestamp, PixelImage Image)> frames,
         int hammingThreshold = DefaultHammingThreshold,
         CancellationToken ct = default)
     {
@@ -84,7 +83,7 @@ public class KeyframeDeduplicationService
     ///     Filter similar timestamps using dHash. Returns unique timestamps only.
     /// </summary>
     public async Task<List<double>> FilterTimestampsAsync(
-        IEnumerable<(double Timestamp, Image<Rgba32> Image)> frames,
+        IEnumerable<(double Timestamp, PixelImage Image)> frames,
         int hammingThreshold = DefaultHammingThreshold,
         CancellationToken ct = default)
     {
@@ -100,12 +99,10 @@ public class KeyframeDeduplicationService
     // CA1822 suppressed: part of the public API surface — making it static would
     // break binary compatibility for downstream consumers of the library.
 #pragma warning disable CA1822
-    public ulong ComputeDHash(Image<Rgba32> image)
+    public ulong ComputeDHash(PixelImage image)
     {
         // Clone and resize to 9x8 (one extra column for gradient comparison)
-        using var resized = image.Clone(x => x
-            .Resize(HashWidth, HashHeight)
-            .Grayscale());
+        using var resized = image.Resized(HashWidth, HashHeight, grayscale: true);
 
         ulong hash = 0;
         var bit = 0;

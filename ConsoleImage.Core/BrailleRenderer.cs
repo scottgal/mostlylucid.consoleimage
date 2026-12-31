@@ -5,9 +5,7 @@ using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OneImage;
 
 namespace ConsoleImage.Core;
 
@@ -226,7 +224,7 @@ public class BrailleRenderer : IDisposable
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static (byte r, byte g, byte b) CollectDotColor(
-        char brailleChar, int px, int py, Rgba32[] colors, int pixelWidth, int pixelHeight)
+        char brailleChar, int px, int py, Rgba32[] colors, int pixelWidth, int pixelHeight, out Rgba32 mean)
     {
         var bits = brailleChar - BrailleBase;
 
@@ -250,8 +248,8 @@ public class BrailleRenderer : IDisposable
                 allB += c.B;
                 allCount++;
 
-                // Braille bit for dot (dy, dx): left column = 1<<dy, right = 1<<(dy+3)
-                var dotBit = dx == 0 ? 1 << dy : 1 << (dy + 3);
+                // The bottom row holds dots 7 and 8, after both three-dot columns.
+                var dotBit = dy == 3 ? 64 << dx : 1 << (dy + dx * 3);
                 if ((bits & dotBit) == 0) continue;
 
                 dotR += c.R;
@@ -261,11 +259,11 @@ public class BrailleRenderer : IDisposable
             }
         }
 
+        mean = allCount == 0 ? default : new Rgba32((byte)(allR / allCount),
+            (byte)(allG / allCount), (byte)(allB / allCount), 255);
         if (dotCount > 0)
             return ((byte)(dotR / dotCount), (byte)(dotG / dotCount), (byte)(dotB / dotCount));
-        if (allCount > 0)
-            return ((byte)(allR / allCount), (byte)(allG / allCount), (byte)(allB / allCount));
-        return (0, 0, 0);
+        return (mean.R, mean.G, mean.B);
     }
 
     public void Dispose()
@@ -308,7 +306,7 @@ public class BrailleRenderer : IDisposable
     /// </summary>
     public string RenderFile(string filePath)
     {
-        using var image = Image.Load<Rgba32>(filePath);
+        using var image = PixelImage.Load(filePath);
         return RenderImage(image);
     }
 
@@ -317,69 +315,60 @@ public class BrailleRenderer : IDisposable
     ///     This is more efficient for video playback as it enables
     ///     only updating changed cells.
     /// </summary>
-    public CellData[,] RenderToCells(Image<Rgba32> image)
+    public CellData[,] RenderToCells(PixelImage image)
     {
         var (pixelWidth, pixelHeight) = CalculateBrailleDimensions(image.Width, image.Height);
-        var charWidth = pixelWidth / 2;
-        var charHeight = pixelHeight / 4;
-
-        using var resized = image.Clone(ctx => ctx.Resize(pixelWidth, pixelHeight));
+        using var resized = image.Resized(pixelWidth, pixelHeight);
         var (brightness, colors) = PrecomputePixelData(resized);
-
-        // Apply dithering unless disabled (same logic as RenderImage)
-        var invertMode = _options.Invert;
-        float threshold;
-        if (_options.UseColor || _options.UseGreyscaleAnsi)
-            threshold = invertMode ? 0.15f : 0.85f;
-        else
-            threshold = CalculateOtsuThreshold(brightness);
+        if (DualEnabled) return FitDualCells(colors, pixelWidth, pixelHeight);
 
         if (!_options.DisableBrailleDithering)
         {
-            brightness = ApplyAtkinsonDithering(brightness, pixelWidth, pixelHeight, threshold);
-            threshold = 0.5f;
+            if (UseOrderedColor)
+                ApplyOrderedDither(brightness, pixelWidth, pixelHeight);
+            else
+                brightness = DiffuseBrightness(brightness, pixelWidth, pixelHeight, 0.5f);
+        }
+        return FitSingleCells(brightness, colors, pixelWidth, pixelHeight, !_options.DisableBrailleDithering);
+    }
+
+    private CellData[,] FitSingleCells(float[] brightness, Rgba32[] colors, int width, int height, bool binary)
+    {
+        var cells = new CellData[height / 4, width / 2];
+        var step = _options.ColorCount is > 0 ? ColorHelper.GetQuantizationStep(_options) : 1;
+        void RenderRow(int row)
+        {
+            Span<float> target = stackalloc float[8];
+            var py = row * 4;
+            for (var x = 0; x < width / 2; x++)
+            {
+                var px = x * 2;
+                char character;
+                if (binary)
+                    character = ComputeBrailleCodeDirect(brightness, width, height, px, py, _options.Invert, 0.5f);
+                else
+                {
+                    SampleBrailleCell(brightness, width, height, px, py, target);
+                    if (_options.Invert)
+                        for (var i = 0; i < target.Length; i++) target[i] = 1 - target[i];
+                    character = _brailleMap.FindBestMatch(target);
+                }
+
+                var (r, g, b) = CollectDotColor(character, px, py, colors, width, height, out var mean);
+                if (CompensateDots)
+                {
+                    cells[row, x] = FitDitheredCell(character, r, g, b, mean, step);
+                    continue;
+                }
+                var color = ColorHelper.QuantizeColor(BoostBrailleColor(r, g, b, _options.Gamma), step);
+                cells[row, x] = new CellData(character, color.R, color.G, color.B);
+            }
         }
 
-        var cells = new CellData[charHeight, charWidth];
-
-        // Parallel render to cell array
-        Parallel.For(0, charHeight, cy =>
-        {
-            for (var cx = 0; cx < charWidth; cx++)
-            {
-                var px = cx * 2;
-                var py = cy * 4;
-
-                // Direct braille code computation (same optimized path as RenderBrailleContent)
-                var brailleChar = ComputeBrailleCodeDirect(
-                    brightness, pixelWidth, pixelHeight, px, py, invertMode, threshold);
-
-                // Color the cell from ON-pixel averages only (avoids the muddy
-                // full-cell average; see CollectDotColor)
-                var (r, g, b) = CollectDotColor(brailleChar, px, py, colors, pixelWidth, pixelHeight);
-
-                (r, g, b) = BoostBrailleColor(r, g, b, _options.Gamma);
-
-                var paletteSize = _options.ColorCount;
-                if (paletteSize.HasValue && paletteSize.Value > 0)
-                {
-                    var quantStep = Math.Max(1, 256 / paletteSize.Value);
-                    r = (byte)(r / quantStep * quantStep);
-                    g = (byte)(g / quantStep * quantStep);
-                    b = (byte)(b / quantStep * quantStep);
-                }
-                else if (_options.EnableTemporalStability)
-                {
-                    var quantStep = Math.Max(1, _options.ColorStabilityThreshold / 2);
-                    r = (byte)(r / quantStep * quantStep);
-                    g = (byte)(g / quantStep * quantStep);
-                    b = (byte)(b / quantStep * quantStep);
-                }
-
-                cells[cy, cx] = new CellData(brailleChar, r, g, b);
-            }
-        });
-
+        if (_options.UseParallelProcessing && height > 16)
+            Parallel.For(0, height / 4, RenderRow);
+        else
+            for (var row = 0; row < height / 4; row++) RenderRow(row);
         return cells;
     }
 
@@ -392,9 +381,9 @@ public class BrailleRenderer : IDisposable
     /// <param name="colorThreshold">Color difference threshold for considering a cell unchanged (0-255)</param>
     /// <returns>Tuple of (ANSI output string, current frame's cells for next comparison)</returns>
     public (string output, CellData[,] cells) RenderWithDelta(
-        Image<Rgba32> image,
+        PixelImage image,
         CellData[,]? previousCells,
-        int colorThreshold = 8)
+        int colorThreshold = RenderOptions.DefaultColorStabilityThreshold)
     {
         var cells = RenderToCells(image);
         var height = cells.GetLength(0);
@@ -410,9 +399,8 @@ public class BrailleRenderer : IDisposable
         // Optimized: batch consecutive changed cells on same row with same color
         // Pre-size for ~20% cell change rate (cursor pos + color + char per changed cell)
         var sb = new StringBuilder(width * height * 5);
-        byte lastR = 0, lastG = 0, lastB = 0;
+        CellData last = default;
         var hasColor = false;
-        var changedCount = 0;
 
         for (var y = 0; y < height; y++)
         {
@@ -425,11 +413,12 @@ public class BrailleRenderer : IDisposable
                 // Skip if cell hasn't changed (with threshold tolerance)
                 if (current.IsSimilar(previous, colorThreshold))
                 {
+                    // Compare the next frame with what the terminal actually displays.
+                    cells[y, x] = previous;
                     x++;
                     continue;
                 }
 
-                changedCount++;
 
                 // Position cursor at this cell (1-indexed)
                 sb.Append("\x1b[");
@@ -441,12 +430,10 @@ public class BrailleRenderer : IDisposable
                 // Output color if needed
                 if (_options.UseColor || _options.UseGreyscaleAnsi)
                 {
-                    if (!hasColor || current.R != lastR || current.G != lastG || current.B != lastB)
+                    if (!hasColor || !SameColors(current, last))
                     {
-                        AppendColorCode(sb, current.R, current.G, current.B, _options.ColorDepth, _options.UseGreyscaleAnsi);
-                        lastR = current.R;
-                        lastG = current.G;
-                        lastB = current.B;
+                        AppendCellColors(sb, current);
+                        last = current;
                         hasColor = true;
                     }
 
@@ -461,11 +448,10 @@ public class BrailleRenderer : IDisposable
 
                         // Stop if cell unchanged or different color
                         if (nextCurrent.IsSimilar(nextPrevious, colorThreshold) ||
-                            nextCurrent.R != lastR || nextCurrent.G != lastG || nextCurrent.B != lastB)
+                            !SameColors(nextCurrent, last))
                             break;
 
                         sb.Append(nextCurrent.Character);
-                        changedCount++;
                         x++;
                     }
                 }
@@ -488,13 +474,13 @@ public class BrailleRenderer : IDisposable
     ///     Convert cell array to full ANSI string (for first frame or full redraw).
     ///     Uses run-length encoding for consecutive same-color cells.
     /// </summary>
-    private string RenderCellsToString(CellData[,] cells)
+    private string RenderCellsToString(CellData[,] cells, bool home = true)
     {
         var height = cells.GetLength(0);
         var width = cells.GetLength(1);
         var sb = new StringBuilder(width * height * 15); // Reduced estimate due to RLE
 
-        sb.Append("\x1b[H"); // Home cursor
+        if (home) sb.Append("\x1b[H");
 
         for (var y = 0; y < height; y++)
         {
@@ -506,13 +492,10 @@ public class BrailleRenderer : IDisposable
                 if (_options.UseColor || _options.UseGreyscaleAnsi)
                 {
                     // Append color code
-                    AppendColorCode(sb, cell.R, cell.G, cell.B, _options.ColorDepth, _options.UseGreyscaleAnsi);
+                    AppendCellColors(sb, cell);
 
                     // Run-length encode: collect consecutive cells with same color
-                    while (x < width &&
-                           cells[y, x].R == cell.R &&
-                           cells[y, x].G == cell.G &&
-                           cells[y, x].B == cell.B)
+                    while (x < width && SameColors(cells[y, x], cell))
                     {
                         sb.Append(cells[y, x].Character);
                         x++;
@@ -525,10 +508,14 @@ public class BrailleRenderer : IDisposable
                 }
             }
 
-            if (y < height - 1) sb.Append("\x1b[0m\n");
+            if (y < height - 1)
+            {
+                if (_options.UseColor || _options.UseGreyscaleAnsi) sb.Append("\x1b[0m");
+                sb.AppendLine();
+            }
         }
 
-        sb.Append("\x1b[0m");
+        if (_options.UseColor || _options.UseGreyscaleAnsi) sb.Append("\x1b[0m");
         return sb.ToString();
     }
 
@@ -574,59 +561,7 @@ public class BrailleRenderer : IDisposable
     /// <summary>
     ///     Render an image to braille string
     /// </summary>
-    public string RenderImage(Image<Rgba32> image)
-    {
-        // Calculate output dimensions (each char = 2x4 braille dots)
-        var (pixelWidth, pixelHeight) = CalculateBrailleDimensions(image.Width, image.Height);
-
-        // Resize image
-        var resized = image.Clone(ctx => ctx.Resize(pixelWidth, pixelHeight));
-
-        // Pre-compute brightness values and colors for all pixels
-        var (brightness, colors) = PrecomputePixelData(resized);
-
-        // Calculate threshold using autocontrast
-        var invertMode = _options.Invert;
-
-        // For dual-color mode: always use Otsu threshold to ensure balanced ON/OFF mix
-        // — with invert=true the 0.15f threshold turns everything on, hiding the BG color entirely.
-        // For COLOR/GREYSCALE mode: show most dots, only hide truly dark pixels
-        // For MONOCHROME mode: use Otsu's method for optimal separation
-        float threshold;
-        if (_options.UseDualColor)
-            threshold = CalculateOtsuThreshold(brightness);
-        else if (_options.UseColor || _options.UseGreyscaleAnsi)
-            threshold = invertMode ? 0.15f : 0.85f;
-        else
-            threshold = CalculateOtsuThreshold(brightness);
-
-        // Apply Atkinson dithering for smooth gradients (unless disabled)
-        if (_options.DisableBrailleDithering)
-        {
-            // No dithering: threshold continuous values directly.
-            // Sharper edges but gradients may show banding.
-            var result = RenderBrailleContent(brightness, colors, pixelWidth, pixelHeight, threshold);
-            resized.Dispose();
-            return result;
-        }
-
-        // Keep original brightness for color grouping in dual-color mode.
-        // ApplyAtkinsonDithering returns a separate pool buffer, so originalBrightness
-        // still points to the unmodified pre-dithered values.
-        var originalBrightness = brightness;
-        brightness = ApplyAtkinsonDithering(brightness, pixelWidth, pixelHeight, threshold);
-        // After dithering, values are 0 or 1 — use direct pixel read to avoid ring-sampling smear
-        string result2;
-        if (_options.UseDualColor)
-            // Pass original brightness + Otsu threshold for color grouping (avoids dithering-pattern banding).
-            // The dithered brightness is used only for the character dot pattern.
-            result2 = RenderBrailleContentDual(brightness, originalBrightness, colors, pixelWidth, pixelHeight, threshold, _options.DualColorStrategy ?? "value");
-        else
-            result2 = RenderBrailleContent(brightness, colors, pixelWidth, pixelHeight, 0.5f, binaryData: true);
-
-        resized.Dispose();
-        return result2;
-    }
+    public string RenderImage(PixelImage image) => RenderCellsToString(RenderToCells(image), home: false);
 
     /// <summary>
     ///     EXPERIMENTAL: Generate multiple braille frames with different brightness thresholds
@@ -636,8 +571,9 @@ public class BrailleRenderer : IDisposable
     ///     more tonal detail than any single frame can display.
     ///     Known issues: playback produces black bars due to clearing bugs in BrailleInterlacePlayer.
     /// </summary>
-    public List<BrailleFrame> RenderInterlaceFrames(Image<Rgba32> image)
+    public List<BrailleFrame> RenderInterlaceFrames(PixelImage image)
     {
+        if (DualEnabled) return [new BrailleFrame(RenderImage(image), (int)(1000 / Math.Max(1, _options.InterlaceFps)))];
         var frameCount = Math.Clamp(_options.InterlaceFrameCount, 2, 8);
         var spread = Math.Clamp(_options.InterlaceSpread, 0.01f, 0.2f);
         // Delay per subframe: distribute one visible frame period across N subframes
@@ -645,17 +581,10 @@ public class BrailleRenderer : IDisposable
 
         // Shared computation: resize and pixel data (expensive, done once)
         var (pixelWidth, pixelHeight) = CalculateBrailleDimensions(image.Width, image.Height);
-        using var resized = image.Clone(ctx => ctx.Resize(pixelWidth, pixelHeight));
+        using var resized = image.Resized(pixelWidth, pixelHeight);
         var (baseBrightness, colors) = PrecomputePixelData(resized);
 
-        // Calculate base threshold
-        var invertMode = _options.Invert;
-        float baseThreshold;
-        if (_options.UseColor || _options.UseGreyscaleAnsi)
-            baseThreshold = invertMode ? 0.15f : 0.85f;
-        else
-            baseThreshold = CalculateOtsuThreshold(baseBrightness);
-
+        const float baseThreshold = 0.5f;
         var frames = new List<BrailleFrame>(frameCount);
 
         for (var f = 0; f < frameCount; f++)
@@ -665,493 +594,200 @@ public class BrailleRenderer : IDisposable
             var bias = spread * ((float)f / Math.Max(1, frameCount - 1) - 0.5f);
             var threshold = Math.Clamp(baseThreshold + bias, 0.01f, 0.99f);
 
-            // Apply Atkinson dithering with biased threshold (creates a new array)
-            var dithered = ApplyAtkinsonDithering(baseBrightness, pixelWidth, pixelHeight, threshold);
+            // Diffuse using a different threshold for each subframe
+            var dithered = DiffuseBrightness(baseBrightness, pixelWidth, pixelHeight, threshold);
 
             // Render to braille string using post-dithered binary data
-            var content = RenderBrailleContent(dithered, colors, pixelWidth, pixelHeight, 0.5f, binaryData: true);
+            var cells = FitSingleCells(dithered, colors, pixelWidth, pixelHeight, binary: true);
+            var content = RenderCellsToString(cells, home: false);
             frames.Add(new BrailleFrame(content, delayMs));
         }
 
         return frames;
     }
 
-    /// <summary>
-    ///     Render pre-computed brightness and color data to a braille ANSI string.
-    ///     Uses shape vector matching against all 256 braille patterns for optimal character selection.
-    ///     This is the core rendering step shared by RenderImage and RenderInterlaceFrames.
-    /// </summary>
-    private string RenderBrailleContent(float[] brightness, Rgba32[] colors,
-        int pixelWidth, int pixelHeight, float threshold, bool binaryData = false)
+    // A fixed 8x8 Bayer screen keeps unchanged pixels stable as nearby parts of a video move.
+    // Peak RGB preserves saturated hues. Compensated cells need less coverage in shadows.
+    private bool UseOrderedColor => _options.Invert && !_options.DisableBrailleDithering &&
+        (_options.UseColor || _options.UseGreyscaleAnsi) && !DualEnabled;
+
+    private static readonly float[] Coverage = Enumerable.Range(0, 256)
+        .Select(i => MathF.Pow(i / 255f, 0.35f)).ToArray();
+
+    private static readonly float[] ColorCoverage = Enumerable.Range(0, 256)
+        .Select(i => MathF.Pow(i / 255f, 0.85f)).ToArray();
+
+    private static void ApplyOrderedDither(float[] brightness, int width, int height)
     {
-        var charWidth = pixelWidth / 2;
-        var charHeight = pixelHeight / 4;
-        var invertMode = _options.Invert;
-
-        // useAnsiOutput covers both full-color and greyscale ANSI modes
-        var useAnsiOutput = _options.UseColor || _options.UseGreyscaleAnsi;
-
-        // Pre-size StringBuilder: each char cell needs ~20 bytes for ANSI codes + 1 char
-        var estimatedSize = charWidth * charHeight * (useAnsiOutput ? 25 : 1) + charHeight * 10;
-        var sb = new StringBuilder(estimatedSize);
-
-        var colorDepth = _options.ColorDepth;
-        var greyscaleAnsi = _options.UseGreyscaleAnsi;
-
-        if (useAnsiOutput && _options.UseParallelProcessing && charHeight > 4)
+        ReadOnlySpan<byte> bayer =
+        [
+             0,48,12,60, 3,51,15,63,
+            32,16,44,28,35,19,47,31,
+             8,56, 4,52,11,59, 7,55,
+            40,24,36,20,43,27,39,23,
+             2,50,14,62, 1,49,13,61,
+            34,18,46,30,33,17,45,29,
+            10,58, 6,54, 9,57, 5,53,
+            42,26,38,22,41,25,37,21
+        ];
+        for (var y = 0; y < height; y++)
+        for (var x = 0; x < width; x++)
         {
-            // Parallel processing: compute each row independently, then combine
-            var rowStrings = new string[charHeight];
-
-            Parallel.For(0, charHeight, cy =>
-            {
-                var rowSb = new StringBuilder(charWidth * 25);
-                Rgba32? lastColor = null;
-                Span<float> target8 = stackalloc float[8];
-
-                for (var cx = 0; cx < charWidth; cx++)
-                {
-                    var px = cx * 2;
-                    var py = cy * 4;
-
-                    char brailleChar;
-                    if (binaryData)
-                    {
-                        brailleChar = ComputeBrailleCodeDirect(
-                            brightness, pixelWidth, pixelHeight, px, py, invertMode, threshold);
-                    }
-                    else
-                    {
-                        SampleBrailleCell(brightness, pixelWidth, pixelHeight, px, py, target8);
-                        if (invertMode)
-                            for (var i = 0; i < 8; i++)
-                                target8[i] = 1f - target8[i];
-                        brailleChar = _brailleMap.FindBestMatch(target8);
-                    }
-
-                    // Color the cell from ON-pixel averages only (see CollectDotColor)
-                    var (r, g, b) = CollectDotColor(brailleChar, px, py, colors, pixelWidth, pixelHeight);
-                    (r, g, b) = BoostBrailleColor(r, g, b, _options.Gamma);
-
-                    // Skip absolute black characters (invisible on dark terminal)
-                    if (r <= 2 && g <= 2 && b <= 2 && brailleChar == BrailleBase)
-                    {
-                        rowSb.Append(' ');
-                        continue;
-                    }
-
-                    var avgColor = new Rgba32(r, g, b, 255);
-
-                    if (lastColor == null || !AnsiCodes.ColorsEqual(lastColor.Value, avgColor))
-                    {
-                        if (greyscaleAnsi)
-                            AnsiCodes.AppendForegroundGrey256(rowSb,
-                                BrightnessHelper.ToGrayscale(avgColor));
-                        else
-                            AnsiCodes.AppendForegroundAdaptive(rowSb, avgColor.R, avgColor.G, avgColor.B,
-                                colorDepth);
-                        lastColor = avgColor;
-                    }
-
-                    rowSb.Append(brailleChar);
-                }
-
-                rowStrings[cy] = rowSb.ToString();
-            });
-
-            // Combine rows
-            for (var cy = 0; cy < charHeight; cy++)
-            {
-                sb.Append(rowStrings[cy]);
-                if (cy < charHeight - 1)
-                {
-                    sb.Append("\x1b[0m");
-                    sb.AppendLine();
-                }
-            }
-
-            sb.Append("\x1b[0m");
+            var i = y * width + x;
+            brightness[i] = brightness[i] > (bayer[(y & 7) * 8 + (x & 7)] + 0.5f) / 64 ? 1 : 0;
         }
+    }
+
+    private bool DualEnabled => _options.UseDualColor && _options.UseColor;
+
+    private static bool SameColors(CellData a, CellData b) =>
+        a.R == b.R && a.G == b.G && a.B == b.B &&
+        a.BgR == b.BgR && a.BgG == b.BgG && a.BgB == b.BgB;
+
+    private void AppendCellColors(StringBuilder sb, CellData cell)
+    {
+        if (DualEnabled || CompensateDots)
+            AnsiCodes.AppendForegroundAndBackgroundAdaptive(sb,
+                new Rgba32(cell.R, cell.G, cell.B, 255), new Rgba32(cell.BgR, cell.BgG, cell.BgB, 255),
+                _options.ColorDepth);
         else
-        {
-            // Sequential processing (non-color or small images)
-            Rgba32? lastColor = null;
-            Span<float> target8 = stackalloc float[8];
-
-            for (var cy = 0; cy < charHeight; cy++)
-            {
-                for (var cx = 0; cx < charWidth; cx++)
-                {
-                    var px = cx * 2;
-                    var py = cy * 4;
-
-                    char brailleChar;
-                    if (binaryData)
-                    {
-                        brailleChar = ComputeBrailleCodeDirect(
-                            brightness, pixelWidth, pixelHeight, px, py, invertMode, threshold);
-                    }
-                    else
-                    {
-                        SampleBrailleCell(brightness, pixelWidth, pixelHeight, px, py, target8);
-                        if (invertMode)
-                            for (var i = 0; i < 8; i++)
-                                target8[i] = 1f - target8[i];
-                        brailleChar = _brailleMap.FindBestMatch(target8);
-                    }
-
-                    if (useAnsiOutput)
-                    {
-                        // Color the cell from ON-pixel averages only (see CollectDotColor)
-                        var (r, g, b) = CollectDotColor(brailleChar, px, py, colors, pixelWidth, pixelHeight);
-                        (r, g, b) = BoostBrailleColor(r, g, b, _options.Gamma);
-
-                        if (r <= 2 && g <= 2 && b <= 2 && brailleChar == BrailleBase)
-                        {
-                            sb.Append(' ');
-                            continue;
-                        }
-
-                        var avgColor = new Rgba32(r, g, b, 255);
-
-                        if (lastColor == null || !AnsiCodes.ColorsEqual(lastColor.Value, avgColor))
-                        {
-                            if (greyscaleAnsi)
-                                AnsiCodes.AppendForegroundGrey256(sb,
-                                    BrightnessHelper.ToGrayscale(avgColor));
-                            else
-                                AnsiCodes.AppendForegroundAdaptive(sb, avgColor.R, avgColor.G, avgColor.B,
-                                    colorDepth);
-                            lastColor = avgColor;
-                        }
-
-                        sb.Append(brailleChar);
-                    }
-                    else
-                    {
-                        sb.Append(brailleChar);
-                    }
-                }
-
-                if (cy < charHeight - 1)
-                {
-                    if (useAnsiOutput)
-                        sb.Append("\x1b[0m");
-                    sb.AppendLine();
-                    lastColor = null;
-                }
-            }
-
-            if (useAnsiOutput)
-                sb.Append("\x1b[0m");
-        }
-
-        return sb.ToString();
+            AppendColorCode(sb, cell.R, cell.G, cell.B, _options.ColorDepth, _options.UseGreyscaleAnsi);
     }
 
-    /// <summary>
-    ///     Render braille with dual-color mode: FG from ON pixels, BG from OFF pixels.
-    ///
-    ///     Two-pass anti-aliased pipeline:
-    ///       Pass 1  — compute raw (char, fg, rawBg) for every cell from pixel data.
-    ///       AA pass — apply a 3×3 Gaussian blur to rawBg across cells.
-    ///                 This is the terminal equivalent of edge anti-aliasing: instead of each
-    ///                 cell's background jumping hard to black at object edges, the blurred BG
-    ///                 carries neighboring cells' ambient color into the transition zone, producing
-    ///                 smooth gradients rather than harsh cutoffs.
-    ///       Pass 2  — apply color strategy, gamma, and luminance correction on smoothed BG,
-    ///                 then emit ANSI.
-    ///
-    ///     FG is deliberately kept local (2×4 cell only) for accuracy.
-    ///     BG is smoothed across cells because it is the "background fill" — the ambient
-    ///     colour between and around the dots — and smooth inter-cell transitions look far
-    ///     better than independent per-cell averages at object boundaries.
-    /// </summary>
-    private string RenderBrailleContentDual(float[] brightness, float[] originalBrightness, Rgba32[] colors,
-        int pixelWidth, int pixelHeight, float threshold, string strategy)
+    // A full ⣿ covers about 16–23% of a cell in common Mac fonts. Treat
+    // each set bit as one eighth of that ink area, not one eighth of a block.
+    private const float FullGlyphInk = 0.20f;
+    private bool CompensateDots => UseOrderedColor && _options.UseColor;
+
+    private static Rgba32 ScaleRgb(Rgba32 color, float scale)
     {
-        var charWidth = pixelWidth / 2;
-        var charHeight = pixelHeight / 4;
-        var cells = charWidth * charHeight;
-        var invertMode = _options.Invert;
-        var strategyLower = strategy.ToLowerInvariant();
-
-        // --- Pass 1: compute raw cell data ---
-        // Use ArrayPool to avoid per-frame heap pressure during video playback.
-        var chars    = ArrayPool<char>.Shared.Rent(cells);
-        var cellFgR  = ArrayPool<byte>.Shared.Rent(cells);
-        var cellFgG  = ArrayPool<byte>.Shared.Rent(cells);
-        var cellFgB  = ArrayPool<byte>.Shared.Rent(cells);
-        var rawBgR   = ArrayPool<byte>.Shared.Rent(cells);
-        var rawBgG   = ArrayPool<byte>.Shared.Rent(cells);
-        var rawBgB   = ArrayPool<byte>.Shared.Rent(cells);
-        var smBgR    = ArrayPool<byte>.Shared.Rent(cells);
-        var smBgG    = ArrayPool<byte>.Shared.Rent(cells);
-        var smBgB    = ArrayPool<byte>.Shared.Rent(cells);
-        var edgeMask = ArrayPool<bool>.Shared.Rent(cells);
-
-        try
-        {
-            for (var cy = 0; cy < charHeight; cy++)
-            {
-                for (var cx = 0; cx < charWidth; cx++)
-                {
-                    var idx = cy * charWidth + cx;
-                    var px  = cx * 2;
-                    var py  = cy * 4;
-
-                    chars[idx] = ComputeBrailleCodeDirect(brightness, pixelWidth, pixelHeight, px, py, invertMode, threshold);
-
-                    int onR = 0, onG = 0, onB = 0, onCount  = 0;
-                    int offR = 0, offG = 0, offB = 0, offCount = 0;
-
-                    for (var dy = 0; dy < 4; dy++)
-                    {
-                        var imgY = py + dy;
-                        if (imgY >= pixelHeight) continue;
-                        var rowOffset = imgY * pixelWidth;
-
-                        for (var dx = 0; dx < 2; dx++)
-                        {
-                            var imgX = px + dx;
-                            if (imgX >= pixelWidth) continue;
-
-                            var c     = colors[rowOffset + imgX];
-                            var origB = originalBrightness[rowOffset + imgX];
-                            // Use original (pre-dithered) brightness with the Otsu threshold.
-                            // Dithered binary values cause row-level banding (Atkinson error
-                            // diffusion creates different ON/OFF distributions per row).
-                            if (invertMode ? origB > threshold : origB <= threshold)
-                            { onR  += c.R; onG  += c.G; onB  += c.B; onCount++;  }
-                            else
-                            { offR += c.R; offG += c.G; offB += c.B; offCount++; }
-                        }
-                    }
-
-                    // Compute raw FG (accurate, local) and raw BG (to be smoothed later).
-                    // edgeMask marks cells that are actually blurred — only mixed cells get
-                    // the AA treatment. Fully-ON and fully-OFF cells are never blurred
-                    // (blurring interior/background areas creates the "fuzzy" look). They still
-                    // CONTRIBUTE their colour to the blur samples of neighbouring edge cells.
-                    if (onCount == 0)
-                    {
-                        // All-background cell: both colours track the OFF pixel average.
-                        cellFgR[idx] = rawBgR[idx] = offCount > 0 ? (byte)(offR / offCount) : (byte)0;
-                        cellFgG[idx] = rawBgG[idx] = offCount > 0 ? (byte)(offG / offCount) : (byte)0;
-                        cellFgB[idx] = rawBgB[idx] = offCount > 0 ? (byte)(offB / offCount) : (byte)0;
-                        edgeMask[idx] = false;
-                    }
-                    else if (offCount == 0)
-                    {
-                        // Fully-covered cell: both colours track the ON pixel average.
-                        // BG is invisible here but stored for the blur so the warm colour
-                        // bleeds into adjacent edge-cells and improves AA there.
-                        cellFgR[idx] = rawBgR[idx] = (byte)(onR / onCount);
-                        cellFgG[idx] = rawBgG[idx] = (byte)(onG / onCount);
-                        cellFgB[idx] = rawBgB[idx] = (byte)(onB / onCount);
-                        edgeMask[idx] = false;
-                    }
-                    else
-                    {
-                        cellFgR[idx] = (byte)(onR  / onCount);
-                        cellFgG[idx] = (byte)(onG  / onCount);
-                        cellFgB[idx] = (byte)(onB  / onCount);
-                        rawBgR[idx]  = (byte)(offR / offCount);
-                        rawBgG[idx]  = (byte)(offG / offCount);
-                        rawBgB[idx]  = (byte)(offB / offCount);
-                        edgeMask[idx] = true; // Mixed cell — apply AA blur to BG
-                    }
-                }
-            }
-
-            // --- AA pass: Gaussian blur on raw BG channel ---
-            // 3×3 kernel (unnormalised weights: corners=1, edges=2, centre=4; sum=16).
-            // This smooths inter-cell BG transitions: at an object edge, the hard jump from
-            // the object's shadow colour to pure black is replaced by a gradual gradient —
-            // the terminal equivalent of anti-aliased edge rendering.
-            // FG is deliberately NOT blurred: dot colours must be accurate to the source.
-            // edgeMask controls which cells receive the blurred result — only mixed (edge)
-            // cells are smoothed; fully-ON and fully-OFF cells copy rawBg as-is.
-            SmoothenBgChannel(rawBgR, rawBgG, rawBgB, smBgR, smBgG, smBgB, edgeMask, charWidth, charHeight);
-
-            // --- Pass 2: apply strategy + corrections, build ANSI output ---
-            var sb = new StringBuilder(cells * 30 + charHeight * 10);
-
-            byte lastFgR = 0, lastFgG = 0, lastFgB = 0;
-            byte lastBgR = 0, lastBgG = 0, lastBgB = 0;
-            var hasLastColor = false;
-
-            // Pre-compute quantisation step once (temporal stability / palette reduction).
-            var quantStep = 0;
-            if (_options.EnableTemporalStability || (_options.ColorCount.HasValue && _options.ColorCount.Value > 0))
-            {
-                quantStep = (_options.ColorCount.HasValue && _options.ColorCount.Value > 0)
-                    ? Math.Max(1, 256 / _options.ColorCount.Value)
-                    : Math.Max(1, _options.ColorStabilityThreshold / 2);
-                if (quantStep <= 1) quantStep = 0; // 0 = disabled
-            }
-
-            for (var cy = 0; cy < charHeight; cy++)
-            {
-                for (var cx = 0; cx < charWidth; cx++)
-                {
-                    var idx = cy * charWidth + cx;
-
-                    var brailleChar = chars[idx];
-                    byte fgR = cellFgR[idx], fgG = cellFgG[idx], fgB = cellFgB[idx];
-                    byte bgR = smBgR[idx],   bgG = smBgG[idx],   bgB = smBgB[idx];
-
-                    // Apply colour strategy to the mixed-cell case.
-                    // For fully-ON or fully-OFF cells both colours are the same so strategy is a no-op.
-                    if (fgR != bgR || fgG != bgG || fgB != bgB)
-                    {
-                        (fgR, fgG, fgB, bgR, bgG, bgB) = strategyLower switch
-                        {
-                            "complement" => ApplyComplementStrategy(fgR, fgG, fgB, bgR, bgG, bgB),
-                            "warmcool"   => ApplyWarmCoolStrategy  (fgR, fgG, fgB, bgR, bgG, bgB),
-                            "saturate"   => ApplySaturateStrategy  (fgR, fgG, fgB, bgR, bgG, bgB),
-                            _            => (fgR, fgG, fgB, bgR, bgG, bgB)
-                        };
-                    }
-
-                    // Temporal stability: snap both colours to a coarse grid to reduce flicker.
-                    if (quantStep > 0)
-                    {
-                        fgR = (byte)(fgR / quantStep * quantStep);
-                        fgG = (byte)(fgG / quantStep * quantStep);
-                        fgB = (byte)(fgB / quantStep * quantStep);
-                        bgR = (byte)(bgR / quantStep * quantStep);
-                        bgG = (byte)(bgG / quantStep * quantStep);
-                        bgB = (byte)(bgB / quantStep * quantStep);
-                    }
-
-                    // FG: mild brighten so sparse dots pop without colour distortion.
-                    // BG: mild darken so the fill clearly recedes behind the dots.
-                    (fgR, fgG, fgB) = BoostBrailleColor(fgR, fgG, fgB, 0.85f);
-                    (bgR, bgG, bgB) = BoostBrailleColor(bgR, bgG, bgB, 1.2f);
-
-                    // Correct inverted luminance: dots must always be the dominant colour.
-                    var fgLum = 0.299f * fgR / 255f + 0.587f * fgG / 255f + 0.114f * fgB / 255f;
-                    var bgLum = 0.299f * bgR / 255f + 0.587f * bgG / 255f + 0.114f * bgB / 255f;
-                    if (bgLum > fgLum)
-                    {
-                        bgR = (byte)(bgR * 0.65f);
-                        bgG = (byte)(bgG * 0.65f);
-                        bgB = (byte)(bgB * 0.65f);
-                    }
-
-                    // Always emit an explicit ANSI cell — never a bare space — so the
-                    // terminal's own background never shows through in dual-color mode.
-                    var colorChanged = !hasLastColor ||
-                        fgR != lastFgR || fgG != lastFgG || fgB != lastFgB ||
-                        bgR != lastBgR || bgG != lastBgG || bgB != lastBgB;
-
-                    if (colorChanged)
-                    {
-                        sb.Append("\x1b[38;2;");
-                        sb.Append(fgR); sb.Append(';'); sb.Append(fgG); sb.Append(';'); sb.Append(fgB);
-                        sb.Append(";48;2;");
-                        sb.Append(bgR); sb.Append(';'); sb.Append(bgG); sb.Append(';'); sb.Append(bgB);
-                        sb.Append('m');
-                        lastFgR = fgR; lastFgG = fgG; lastFgB = fgB;
-                        lastBgR = bgR; lastBgG = bgG; lastBgB = bgB;
-                        hasLastColor = true;
-                    }
-
-                    sb.Append(brailleChar);
-                }
-
-                if (cy < charHeight - 1)
-                {
-                    sb.Append("\x1b[0m");
-                    sb.AppendLine();
-                    hasLastColor = false;
-                }
-            }
-
-            sb.Append("\x1b[0m");
-            return sb.ToString();
-        }
-        finally
-        {
-            ArrayPool<char>.Shared.Return(chars);
-            ArrayPool<byte>.Shared.Return(cellFgR);
-            ArrayPool<byte>.Shared.Return(cellFgG);
-            ArrayPool<byte>.Shared.Return(cellFgB);
-            ArrayPool<byte>.Shared.Return(rawBgR);
-            ArrayPool<byte>.Shared.Return(rawBgG);
-            ArrayPool<byte>.Shared.Return(rawBgB);
-            ArrayPool<byte>.Shared.Return(smBgR);
-            ArrayPool<byte>.Shared.Return(smBgG);
-            ArrayPool<byte>.Shared.Return(smBgB);
-            ArrayPool<bool>.Shared.Return(edgeMask);
-        }
+        byte Scale(byte c) => (byte)Math.Clamp(MathF.Round(c * scale), 0, 255);
+        return new Rgba32(Scale(color.R), Scale(color.G), Scale(color.B), 255);
     }
 
-    /// <summary>
-    ///     Apply a 3×3 Gaussian blur to the BG colour channel across the cell grid.
-    ///     This is the anti-aliasing step for dual-color braille:
-    ///     each cell's background colour becomes a weighted average of itself and its
-    ///     8 neighbours, smoothing the hard transitions at object edges.
-    ///
-    ///     Unnormalised kernel weights:
-    ///       1  2  1
-    ///       2  4  2     (sum = 16; border cells normalise over available neighbours)
-    ///       1  2  1
-    /// </summary>
-    private static void SmoothenBgChannel(
-        byte[] srcR, byte[] srcG, byte[] srcB,
-        byte[] dstR, byte[] dstG, byte[] dstB,
-        bool[] edgeMask,
-        int width, int height)
+    private CellData FitDitheredCell(char glyph, byte r, byte g, byte b, Rgba32 mean, int step)
     {
-        for (var cy = 0; cy < height; cy++)
+        var ink = BitOperations.PopCount((uint)(glyph - BrailleBase)) * (FullGlyphInk / 8);
+        var target = BoostBrailleColor(mean.R, mean.G, mean.B, _options.Gamma);
+        var dots = BoostBrailleColor(r, g, b, _options.Gamma);
+        var peak = Math.Max(dots.R, Math.Max(dots.G, dots.B));
+        // Reserve contrast for the dots without clipping individual color channels.
+        var fg = ColorHelper.QuantizeColor(ScaleRgb(dots, Math.Min(1.8f, 255f / Math.Max(1, (int)peak))), step);
+        // Approximate linear light with squared channel values. Supply only the
+        // residual through the gaps, including when the dots reach full intensity.
+        byte Fill(byte wanted, byte dot) => (byte)MathF.Round(MathF.Sqrt(
+            Math.Max(0, wanted * wanted - ink * dot * dot) / (1 - ink)));
+        var bg = ColorHelper.QuantizeColor(new Rgba32(Fill(target.R, fg.R), Fill(target.G, fg.G),
+            Fill(target.B, fg.B), 255), step);
+        return new CellData(glyph, fg.R, fg.G, fg.B, bg.R, bg.G, bg.B);
+    }
+
+    private static void EnhanceDualContrast(ref Rgba32 fg, ref Rgba32 bg, int mask)
+    {
+        var light = 255 * BrightnessHelper.GetBrightness(fg);
+        var dark = 255 * BrightnessHelper.GetBrightness(bg);
+        var difference = light - dark;
+        if (difference <= 6) return; // Avoid amplifying near-flat video noise.
+
+        var fraction = BitOperations.PopCount((uint)mask) / 8f;
+        var target = dark + fraction * difference;
+        var limit = MathF.Sqrt(dark * dark + (target * target - dark * dark) / (fraction * FullGlyphInk));
+        var boost = Math.Min(2 * (difference - 6), Math.Max(0, limit - light));
+        var headroom = 255f / Math.Max(fg.R, Math.Max(fg.G, fg.B));
+        var scale = Math.Min(headroom, 1 + boost / light);
+        fg = ScaleRgb(fg, scale);
+
+        // With saturated highlights, separate the dots slightly from their
+        // surround. Bound the reduction so bright areas retain their tone.
+        var missing = boost - light * (scale - 1);
+        if (missing > 0 && dark > 0)
+            bg = ScaleRgb(bg, 1 - Math.Min(0.08f, Math.Min(6, missing * 0.05f) / dark));
+    }
+
+    private CellData[,] FitDualCells(Rgba32[] colors, int width, int height)
+    {
+        var cells = new CellData[height / 4, width / 2];
+        var step = _options.ColorCount is > 0 ? ColorHelper.GetQuantizationStep(_options) : 1;
+        var strategy = _options.DualColorStrategy?.ToLowerInvariant();
+        void RenderRow(int row)
         {
-            for (var cx = 0; cx < width; cx++)
+            for (var x = 0; x < width / 2; x++)
+                cells[row, x] = FitDualCell(colors, row * 4 * width + x * 2, width, step, strategy);
+        }
+        if (_options.UseParallelProcessing && height > 16)
+            Parallel.For(0, height / 4, RenderRow);
+        else
+            for (var row = 0; row < height / 4; row++) RenderRow(row);
+        return cells;
+    }
+
+    // Each mask and its complement describe the same two-color reconstruction.
+    // Keep dot 8 in the second group and test all 127 nonempty partitions. For a
+    // fixed mask the optimal colors are its two means. Maximizing between-group
+    // variance minimizes the total squared RGB error, including isoluminant edges.
+    private CellData FitDualCell(Rgba32[] colors, int start, int stride, int step, string? strategy)
+    {
+        ReadOnlySpan<int> offsets = [0, stride, 2 * stride, 1, stride + 1, 2 * stride + 1, 3 * stride, 3 * stride + 1];
+        Span<Vector3> samples = stackalloc Vector3[8];
+        var total = Vector3.Zero;
+        var flat = true;
+        for (var i = 0; i < 8; i++)
+        {
+            var color = colors[start + offsets[i]];
+            samples[i] = new Vector3(color.R, color.G, color.B);
+            flat &= samples[i] == samples[0];
+            total += samples[i];
+        }
+
+        var mask = 0;
+        var first = samples[0];
+        var second = first;
+        if (!flat)
+        {
+            Span<Vector3> sums = stackalloc Vector3[128];
+            sums[0] = Vector3.Zero;
+            var best = -1f;
+            for (var bits = 1; bits < 128; bits++)
             {
-                var i = cy * width + cx;
+                var count = BitOperations.PopCount((uint)bits);
+                var sum = sums[bits & (bits - 1)] + samples[BitOperations.TrailingZeroCount((uint)bits)];
+                sums[bits] = sum;
+                var score = (8 * sum - count * total).LengthSquared() / (count * (8 - count));
+                if (score <= best) continue;
+                best = score;
+                mask = bits;
+            }
 
-                // Only blur edge cells (mixed ON+OFF pixels).
-                // Fully-ON and fully-OFF cells copy rawBg directly — blurring solid
-                // interior or background areas produces the unwanted "fuzzy" look.
-                // These cells still contribute their colour as blur SOURCE for neighbouring
-                // edge cells (the sample loop below reads from all 8 neighbours unconditionally).
-                if (!edgeMask[i])
-                {
-                    dstR[i] = srcR[i];
-                    dstG[i] = srcG[i];
-                    dstB[i] = srcB[i];
-                    continue;
-                }
-
-                float totalR = 0, totalG = 0, totalB = 0, totalW = 0;
-
-                for (var ky = -1; ky <= 1; ky++)
-                {
-                    var ny = cy + ky;
-                    if (ny < 0 || ny >= height) continue;
-                    var wy = ky == 0 ? 2f : 1f;
-
-                    for (var kx = -1; kx <= 1; kx++)
-                    {
-                        var nx = cx + kx;
-                        if (nx < 0 || nx >= width) continue;
-                        var wx = kx == 0 ? 2f : 1f;
-                        var w  = wx * wy;
-
-                        var ni = ny * width + nx;
-                        totalR += srcR[ni] * w;
-                        totalG += srcG[ni] * w;
-                        totalB += srcB[ni] * w;
-                        totalW += w;
-                    }
-                }
-
-                dstR[i] = (byte)(totalR / totalW);
-                dstG[i] = (byte)(totalG / totalW);
-                dstB[i] = (byte)(totalB / totalW);
+            var n = BitOperations.PopCount((uint)mask);
+            first = sums[mask] / n;
+            second = (total - sums[mask]) / (8 - n);
+            var axis = strategy == "warmcool" ? new Vector3(1, 0.5f, -1) : new Vector3(0.299f, 0.587f, 0.114f);
+            if ((Vector3.Dot(first - second, axis) >= 0) != _options.Invert)
+            {
+                (first, second) = (second, first);
+                mask ^= 255;
             }
         }
+
+        static Rgba32 Mean(Vector3 value) => new((byte)MathF.Round(value.X),
+            (byte)MathF.Round(value.Y), (byte)MathF.Round(value.Z), 255);
+        var fg = Mean(first);
+        var bg = Mean(second);
+        if (!flat && strategy is "complement" or "saturate")
+        {
+            var pair = strategy == "complement"
+                ? ApplyComplementStrategy(fg.R, fg.G, fg.B, bg.R, bg.G, bg.B)
+                : ApplySaturateStrategy(fg.R, fg.G, fg.B, bg.R, bg.G, bg.B);
+            fg = new Rgba32(pair.fgR, pair.fgG, pair.fgB, 255);
+            bg = new Rgba32(pair.bgR, pair.bgG, pair.bgB, 255);
+        }
+        fg = ColorHelper.ApplyGamma(fg, _options.Gamma);
+        bg = ColorHelper.ApplyGamma(bg, _options.Gamma);
+        if (!flat && _options.Invert && strategy is null or "value")
+            EnhanceDualContrast(ref fg, ref bg, mask);
+        fg = ColorHelper.QuantizeColor(fg, step);
+        bg = ColorHelper.QuantizeColor(bg, step);
+        return new CellData((char)(BrailleBase + mask), fg.R, fg.G, fg.B, bg.R, bg.G, bg.B);
     }
 
     private static (byte fgR, byte fgG, byte fgB, byte bgR, byte bgG, byte bgB) ApplyComplementStrategy(
@@ -1160,16 +796,6 @@ public class BrailleRenderer : IDisposable
         RgbToHsl(fgR, fgG, fgB, out var h, out var s, out var l);
         h = (h + 0.5f) % 1.0f;
         var (bgR, bgG, bgB) = HslToRgb(h, s, l * 0.3f);
-        return (fgR, fgG, fgB, bgR, bgG, bgB);
-    }
-
-    private static (byte fgR, byte fgG, byte fgB, byte bgR, byte bgG, byte bgB) ApplyWarmCoolStrategy(
-        byte fgR, byte fgG, byte fgB, byte bgR, byte bgG, byte bgB)
-    {
-        var fgWarmth = (fgR / 255f + fgG / 255f * 0.5f - fgB / 255f) * 0.5f;
-        var bgWarmth = (bgR / 255f + bgG / 255f * 0.5f - bgB / 255f) * 0.5f;
-        if (fgWarmth < bgWarmth)
-            return (bgR, bgG, bgB, fgR, fgG, fgB);
         return (fgR, fgG, fgB, bgR, bgG, bgB);
     }
 
@@ -1236,7 +862,7 @@ public class BrailleRenderer : IDisposable
     ///     Applies color quantization if ColorCount is set.
     ///     Uses ArrayPool for buffer reuse to reduce GC pressure during video playback.
     /// </summary>
-    private (float[] brightness, Rgba32[] colors) PrecomputePixelData(Image<Rgba32> image)
+    private (float[] brightness, Rgba32[] colors) PrecomputePixelData(PixelImage image)
     {
         var width = image.Width;
         var height = image.Height;
@@ -1260,31 +886,17 @@ public class BrailleRenderer : IDisposable
         var brightness = _brightnessBuffer!;
         var colors = _colorsBuffer!;
 
-        // Color quantization settings
-        var colorCount = _options.ColorCount;
-        var quantStep = 1;
-        var quantize = false;
-
-        if (colorCount.HasValue && colorCount.Value > 0)
-        {
-            // Calculate step size for color reduction
-            // e.g., 4 colors = 64 step (256/4), 16 colors = 16 step
-            quantStep = Math.Max(1, 256 / colorCount.Value);
-            quantize = true;
-        }
-        else if (_options.EnableTemporalStability)
-        {
-            // Fallback to temporal stability quantization
-            quantStep = Math.Max(1, _options.ColorStabilityThreshold / 2);
-            quantize = true;
-        }
+        var ordered = UseOrderedColor;
+        var coverage = CompensateDots ? ColorCoverage : Coverage;
+        var dark = _options.Invert ? _options.DarkTerminalBrightnessThreshold : null;
+        var light = !_options.Invert ? _options.LightTerminalBrightnessThreshold : null;
 
         // Terminal background for alpha compositing — avoids black edge artifacts on light terminals
         var termBg = _options.TerminalBackground;
         var termBgR = termBg?.R ?? 0;
         var termBgG = termBg?.G ?? 0;
         var termBgB = termBg?.B ?? 0;
-        var hasTermBg = termBg.HasValue && (termBgR > 0 || termBgG > 0 || termBgB > 0);
+
 
         image.ProcessPixelRows(accessor =>
         {
@@ -1298,7 +910,7 @@ public class BrailleRenderer : IDisposable
 
                     // Composite semi-transparent pixels against terminal background.
                     // Without this, alpha < 255 pixels bleed black on light terminals.
-                    if (hasTermBg && pixel.A < 255)
+                    if (pixel.A < 255)
                     {
                         var a = pixel.A / 255f;
                         var ia = 1f - a;
@@ -1309,15 +921,18 @@ public class BrailleRenderer : IDisposable
                             255);
                     }
 
-                    // Apply color quantization for palette reduction
-                    if (quantize && quantStep > 1)
-                        pixel = new Rgba32(
-                            (byte)(pixel.R / quantStep * quantStep),
-                            (byte)(pixel.G / quantStep * quantStep),
-                            (byte)(pixel.B / quantStep * quantStep),
-                            pixel.A);
-
-                    brightness[rowOffset + x] = BrightnessHelper.GetBrightness(pixel);
+                    var luma = BrightnessHelper.GetBrightness(pixel);
+                    if (BrightnessHelper.ShouldSkipColor(luma, dark, light))
+                    {
+                        var background = _options.Invert ? (byte)0 : (byte)255;
+                        pixel = new Rgba32(background, background, background, 255);
+                        luma = background / 255f;
+                    }
+                    if (_options.UseGreyscaleAnsi && !_options.UseColor)
+                        pixel = ColorHelper.ToGreyscale(pixel);
+                    brightness[rowOffset + x] = ordered
+                        ? coverage[Math.Max(pixel.R, Math.Max(pixel.G, pixel.B))]
+                        : luma;
                     colors[rowOffset + x] = pixel;
                 }
             }
@@ -1326,257 +941,45 @@ public class BrailleRenderer : IDisposable
         return (brightness, colors);
     }
 
-    /// <summary>
-    ///     Get min/max brightness from span - SIMD optimized when available.
-    /// </summary>
-    private static (float min, float max) GetBrightnessRangeFromSpan(ReadOnlySpan<float> brightness)
+    // Scale all three channels together so gamma changes brightness without shifting hue.
+    private static Rgba32 BoostBrailleColor(byte r, byte g, byte b, float gamma)
     {
-        if (brightness.IsEmpty)
-            return (0f, 1f);
-
-        var len = brightness.Length;
-
-        // Use SIMD if available and buffer is large enough
-        if (Vector.IsHardwareAccelerated && len >= Vector<float>.Count * 2) return GetBrightnessRangeSimd(brightness);
-
-        // Fallback: unrolled scalar loop
-        var min = brightness[0];
-        var max = brightness[0];
-        var i = 1;
-
-        // Unrolled loop - process 4 elements at a time
-        for (; i + 3 < len; i += 4)
-        {
-            var v0 = brightness[i];
-            var v1 = brightness[i + 1];
-            var v2 = brightness[i + 2];
-            var v3 = brightness[i + 3];
-
-            var localMin = MathF.Min(MathF.Min(v0, v1), MathF.Min(v2, v3));
-            var localMax = MathF.Max(MathF.Max(v0, v1), MathF.Max(v2, v3));
-
-            if (localMin < min) min = localMin;
-            if (localMax > max) max = localMax;
-        }
-
-        for (; i < len; i++)
-        {
-            var v = brightness[i];
-            if (v < min) min = v;
-            if (v > max) max = v;
-        }
-
-        return min >= max ? (0f, 1f) : (min, max);
+        var peak = Math.Max(r, Math.Max(g, b));
+        if (peak == 0 || gamma == 1f) return new Rgba32(r, g, b, 255);
+        var scale = MathF.Pow(peak / 255f, gamma - 1);
+        byte Scale(byte c) => (byte)Math.Clamp(MathF.Round(c * scale), 0, 255);
+        return new Rgba32(Scale(r), Scale(g), Scale(b), 255);
     }
 
-    /// <summary>
-    ///     SIMD-accelerated min/max calculation using Vector&lt;float&gt;.
-    /// </summary>
-    private static (float min, float max) GetBrightnessRangeSimd(ReadOnlySpan<float> brightness)
+    // Serpentine Floyd-Steinberg. Propagate the entire residual in the interior
+    // and mirror the stencil on odd rows to avoid directional streaks.
+    private float[] DiffuseBrightness(float[] brightness, int width, int height, float threshold)
     {
-        var vectorSize = Vector<float>.Count;
-        var len = brightness.Length;
-        var vectorizedLength = len - len % vectorSize;
-
-        // Initialize with first vector
-        var minVec = new Vector<float>(brightness);
-        var maxVec = minVec;
-
-        // Process vectors
-        for (var i = vectorSize; i < vectorizedLength; i += vectorSize)
+        var length = width * height;
+        if (_ditheringBuffer == null || _ditheringBuffer.Length < length)
         {
-            var vec = new Vector<float>(brightness.Slice(i));
-            minVec = Vector.Min(minVec, vec);
-            maxVec = Vector.Max(maxVec, vec);
+            if (_ditheringBuffer != null) ArrayPool<float>.Shared.Return(_ditheringBuffer);
+            _ditheringBuffer = ArrayPool<float>.Shared.Rent(length);
         }
-
-        // Reduce vectors to scalars
-        var min = float.MaxValue;
-        var max = float.MinValue;
-
-        for (var i = 0; i < vectorSize; i++)
-        {
-            if (minVec[i] < min) min = minVec[i];
-            if (maxVec[i] > max) max = maxVec[i];
-        }
-
-        // Handle remaining elements
-        for (var i = vectorizedLength; i < len; i++)
-        {
-            var v = brightness[i];
-            if (v < min) min = v;
-            if (v > max) max = v;
-        }
-
-        return min >= max ? (0f, 1f) : (min, max);
-    }
-
-    /// <summary>
-    ///     Apply gamma correction for braille colors.
-    ///     Minimal boost to keep colors true to source while compensating
-    ///     slightly for braille dot sparsity.
-    /// </summary>
-    private static (byte r, byte g, byte b) BoostBrailleColor(byte r, byte g, byte b, float gamma)
-    {
-        // Convert to float for processing
-        var rf = r / 255f;
-        var gf = g / 255f;
-        var bf = b / 255f;
-
-        // Apply gamma correction
-        if (gamma != 1.0f)
-        {
-            rf = MathF.Pow(rf, gamma);
-            gf = MathF.Pow(gf, gamma);
-            bf = MathF.Pow(bf, gamma);
-        }
-
-        // Gentle saturation boost to compensate for sparse dot coverage
-        var maxC = MathF.Max(rf, MathF.Max(gf, bf));
-        var minC = MathF.Min(rf, MathF.Min(gf, bf));
-        var delta = maxC - minC;
-
-        if (delta > 0.01f)
-        {
-            var mid = (maxC + minC) / 2f;
-            const float satBoost = 1.08f; // 8% saturation boost (gentle)
-            rf = mid + (rf - mid) * satBoost;
-            gf = mid + (gf - mid) * satBoost;
-            bf = mid + (bf - mid) * satBoost;
-        }
-
-        // Clamp and convert back
-        return (
-            (byte)Math.Clamp(rf * 255f, 0, 255),
-            (byte)Math.Clamp(gf * 255f, 0, 255),
-            (byte)Math.Clamp(bf * 255f, 0, 255)
-        );
-    }
-
-    /// <summary>
-    ///     Calculate optimal threshold using Otsu's method.
-    ///     Maximizes between-class variance for best foreground/background separation.
-    ///     Uses stackalloc for zero-allocation histogram.
-    /// </summary>
-    private static float CalculateOtsuThreshold(ReadOnlySpan<float> brightness)
-    {
-        const int histogramSize = 256;
-        Span<int> histogram = stackalloc int[histogramSize];
-        histogram.Clear(); // stackalloc doesn't zero-initialize
-        var totalPixels = brightness.Length;
-
-        // Build histogram
-        for (var i = 0; i < totalPixels; i++)
-        {
-            var bin = (int)(brightness[i] * 255);
-            bin = Math.Clamp(bin, 0, 255);
-            histogram[bin]++;
-        }
-
-        // Calculate total mean
-        var totalSum = 0f;
-        for (var i = 0; i < histogramSize; i++)
-            totalSum += i * histogram[i];
-
-        var sumB = 0f;
-        var wB = 0;
-        var maxVariance = 0f;
-        var optimalThreshold = 0;
-
-        // Find threshold that maximizes between-class variance
-        for (var t = 0; t < histogramSize; t++)
-        {
-            wB += histogram[t];
-            if (wB == 0) continue;
-
-            var wF = totalPixels - wB;
-            if (wF == 0) break;
-
-            sumB += t * histogram[t];
-
-            var mB = sumB / wB;
-            var mF = (totalSum - sumB) / wF;
-
-            var variance = (float)wB * wF * (mB - mF) * (mB - mF);
-
-            if (variance > maxVariance)
-            {
-                maxVariance = variance;
-                optimalThreshold = t;
-            }
-        }
-
-        return optimalThreshold / 255f;
-    }
-
-    /// <summary>
-    ///     Apply Atkinson dithering - best for braille due to high contrast and reduced speckling.
-    ///     Only propagates 6/8 of error (not full), producing cleaner binary output.
-    ///     Developed by Bill Atkinson at Apple for MacPaint.
-    ///     Uses ArrayPool for buffer reuse during video playback.
-    /// </summary>
-    private float[] ApplyAtkinsonDithering(float[] brightness, int width, int height, float threshold)
-    {
-        var bufferLength = brightness.Length;
-
-        // Reuse dithering buffer from ArrayPool
-        if (_ditheringBuffer == null || _ditheringBuffer.Length < bufferLength)
-        {
-            if (_ditheringBuffer != null)
-                ArrayPool<float>.Shared.Return(_ditheringBuffer);
-            _ditheringBuffer = ArrayPool<float>.Shared.Rent(bufferLength);
-        }
-
         var result = _ditheringBuffer;
-
-        // Copy directly — perceptual brightness is already in [0,1].
-        // Avoid per-frame min/max normalization which causes brightness to jump between frames.
-        for (var i = 0; i < bufferLength; i++)
-            result[i] = brightness[i];
-
-        // Atkinson error diffusion pattern:
-        //       X   1   1
-        //   1   1   1
-        //       1
-        // Divisor: 8 (but only distributes 6/8, rest is discarded)
-        // This creates higher contrast by not fully propagating error
-        var nextRowOffset = width;
-        var nextNextRowOffset = width * 2;
-
+        brightness.AsSpan(0, length).CopyTo(result);
         for (var y = 0; y < height; y++)
         {
-            var rowOffset = y * width;
-            var hasNextRow = y + 1 < height;
-            var hasNextNextRow = y + 2 < height;
-
-            for (var x = 0; x < width; x++)
+            var direction = (y & 1) == 0 ? 1 : -1;
+            for (var x = direction == 1 ? 0 : width - 1; (uint)x < (uint)width; x += direction)
             {
-                var idx = rowOffset + x;
-                var oldVal = result[idx];
-                var newVal = oldVal > threshold ? 1f : 0f;
-                result[idx] = newVal;
-                var error = (oldVal - newVal) * 0.125f; // 1/8
-
-                // Distribute to 6 neighbors (only 6/8 of error propagated)
-                if (x + 1 < width)
-                    result[idx + 1] += error;
-                if (x + 2 < width)
-                    result[idx + 2] += error;
-                if (hasNextRow)
-                {
-                    var nextRowIdx = idx + nextRowOffset;
-                    if (x > 0)
-                        result[nextRowIdx - 1] += error;
-                    result[nextRowIdx] += error;
-                    if (x + 1 < width)
-                        result[nextRowIdx + 1] += error;
-                }
-
-                if (hasNextNextRow)
-                    result[idx + nextNextRowOffset] += error;
+                var i = y * width + x;
+                var old = result[i];
+                result[i] = old >= threshold ? 1f : 0f;
+                var error = (old - result[i]) / 16f;
+                var forward = (uint)(x + direction) < (uint)width;
+                if (forward) result[i + direction] += error * 7;
+                if (y + 1 == height) continue;
+                if ((uint)(x - direction) < (uint)width) result[i + width - direction] += error * 3;
+                result[i + width] += error * 5;
+                if (forward) result[i + width + direction] += error;
             }
         }
-
         return result;
     }
 
@@ -1591,7 +994,7 @@ public class BrailleRenderer : IDisposable
     /// <summary>
     ///     Render an image to a BrailleFrame.
     /// </summary>
-    public BrailleFrame RenderImageToFrame(Image<Rgba32> image)
+    public BrailleFrame RenderImageToFrame(PixelImage image)
     {
         return new BrailleFrame(RenderImage(image), 0);
     }
@@ -1601,7 +1004,7 @@ public class BrailleRenderer : IDisposable
     /// </summary>
     public List<BrailleFrame> RenderGif(string filePath)
     {
-        using var image = Image.Load<Rgba32>(filePath);
+        using var image = PixelImage.Load(filePath);
         return RenderGifFramesInternal(image);
     }
 
@@ -1610,11 +1013,11 @@ public class BrailleRenderer : IDisposable
     /// </summary>
     public List<BrailleFrame> RenderGifFrames(string filePath)
     {
-        using var image = Image.Load<Rgba32>(filePath);
+        using var image = PixelImage.Load(filePath);
         return RenderGifFramesInternal(image);
     }
 
-    private List<BrailleFrame> RenderGifFramesInternal(Image<Rgba32> image)
+    private List<BrailleFrame> RenderGifFramesInternal(PixelImage image)
     {
         var frames = new List<BrailleFrame>();
 
@@ -1623,7 +1026,7 @@ public class BrailleRenderer : IDisposable
             if (_options.FrameSampleRate > 1 && i % _options.FrameSampleRate != 0)
                 continue;
 
-            using var frameImage = image.Frames.CloneFrame(i);
+            using var frameImage = image.CloneFrame(i);
             var content = RenderImage(frameImage);
 
             var delayMs = FrameTiming.GetFrameDelayMs(image.Frames[i]);

@@ -3,9 +3,9 @@
 # Run from ConsoleImage root directory
 
 param(
-    [string]$ImagePath = "C:\Users\scott\Downloads\112722.jpg",
-    [string]$GifPath = "F:\gifs\spacexSmall.gif",
-    [string]$VideoPath = "C:\Users\scott\OneDrive\Videos\Count.Arthur.Strong.S02E03.HDTV.x264-TASTETV.mp4",
+    [string]$ImagePath = "samples/mountain.jpg",
+    [string]$GifPath = "samples/moviebill-logo.gif",
+    [string]$VideoPath = "",
     [string]$OutputDir = "samples\test-output",
     [switch]$SkipVideo,
     [switch]$Quick
@@ -34,6 +34,9 @@ Write-Host "  GIF:   $GifPath $(if($hasGif){'[OK]'}else{'[MISSING]'})" -Foregrou
 Write-Host "  Video: $VideoPath $(if($hasVideo){'[OK]'}else{'[MISSING]'})" -ForegroundColor $(if($hasVideo){'Green'}else{'Red'})
 Write-Host ""
 
+dotnet build ConsoleImage -c Release --verbosity quiet
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$cli = "ConsoleImage/bin/Release/net11.0/consoleimage.dll"
 $testCount = 0
 $passCount = 0
 $failCount = 0
@@ -58,7 +61,7 @@ function Test-Render {
         $allArgs = @($InputFile) + $RenderArgs + @("-o", $outPath)
 
         # Run dotnet
-        & dotnet run --project ConsoleImage -- @allArgs 2>&1 | Out-Null
+        & dotnet $cli @allArgs 2>&1 | Out-Null
         $exitCode = $LASTEXITCODE
 
         if ($exitCode -eq 0 -and (Test-Path $outPath)) {
@@ -102,6 +105,7 @@ Write-Host "============================================" -ForegroundColor Cyan
 Write-Host ""
 
 if ($hasImage) {
+    Test-Render "Dual Braille" $ImagePath "image_dual.gif" @("--dual", "-w", "100")
     # Basic render modes
     Test-Render "ASCII mode" $ImagePath "image_ascii.gif" @("-a", "-w", "100")
     Test-Render "Blocks mode" $ImagePath "image_blocks.gif" @("-b", "-w", "100")
@@ -193,7 +197,7 @@ $cidzFile = Join-Path $OutputDir "image.cidz"
 if (Test-Path $cidzFile) {
     $testCount++
     Write-Host "[$testCount] CIDZ playback" -NoNewline
-    & dotnet run --project ConsoleImage -- $cidzFile --no-animate 2>&1 | Out-Null
+    & dotnet $cli $cidzFile --no-animate 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) {
         Write-Host "    PASS" -ForegroundColor Green
         $passCount++

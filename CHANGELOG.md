@@ -2,7 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [7.0.0] - 2026-12-31
+
+### Compatibility and packaging
+
+- Target .NET 11. Replace the image backend with OneImage and remove the experimental Avalonia and NAudio projects.
+- Bundle native Whisper libraries in the offline builds. Generate the Homebrew formula from release archives and include a Unix manual page.
+- Read the banner version from executable metadata. Use `--version` for the full build identifier, `--help` for common usage and `man` for the complete option list.
+
+### Rendering and playback
+
+- Preserve ASCII shape matches on dark terminals, use a shared glyph baseline and account for ink density. Rebuild old shape caches automatically.
+- Compensate for gaps in dithered Braille. Increase dual-color edge contrast and lower the default dejitter tolerance to four levels.
+- Honor image presets, frame ranges, output dimensions and explicit template overrides. Restore the height alias alongside short help.
+- Reuse completed YouTube downloads, captions and Whisper transcripts by media identity and transcription settings. Support cached clip extraction.
 
 ### Bug Fixes
 

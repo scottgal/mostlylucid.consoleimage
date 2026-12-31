@@ -326,7 +326,7 @@ public class UnifiedPlayer : IDisposable
                         var currVisible = GetVisibleLength(currLine);
                         var prevVisible = GetVisibleLength(prevLine);
                         if (currVisible < prevVisible)
-                            sb.Append(new string(' ', prevVisible - currVisible));
+                            sb.Append(' ', prevVisible - currVisible);
 
                         sb.Append("\x1b[0m");
                     }

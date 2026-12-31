@@ -1,5 +1,5 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
+using ConsoleImage.Core;
 
 namespace ConsoleImage.Video.Core;
 
@@ -360,7 +360,7 @@ public class SmartKeyframeExtractor
         progress?.Report(("Extracting thumbnails for deduplication...", 0.25));
 
         // Extract low-res thumbnails
-        var thumbnails = new List<(double Timestamp, Image<Rgba32> Image)>();
+        var thumbnails = new List<(double Timestamp, PixelImage Image)>();
         for (var i = 0; i < candidates.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
@@ -493,7 +493,7 @@ public record ExtractedKeyframe
     public double Timestamp { get; init; }
 
     /// <summary>Full-resolution frame image.</summary>
-    public required Image<Rgba32> Image { get; init; }
+    public required PixelImage Image { get; init; }
 
     /// <summary>Whether this frame is near a scene boundary.</summary>
     public bool IsSceneBoundary { get; init; }

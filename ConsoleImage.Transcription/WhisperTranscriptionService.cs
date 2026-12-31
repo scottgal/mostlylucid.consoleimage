@@ -2,8 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
-using NAudio.Wave;
-using NAudio.Wave.SampleProviders;
+using Whisper.net.Wave;
 using Whisper.net;
 using Whisper.net.LibraryLoader;
 
@@ -57,7 +56,7 @@ public sealed class WhisperTranscriptionService : IDisposable
     }
 
     /// <summary>
-    ///     Configure model size (tiny, base, small, medium, large).
+    ///     Configure model size (tiny, base, small, medium, large, turbo).
     /// </summary>
     public WhisperTranscriptionService WithModel(string modelSize)
     {
@@ -116,38 +115,10 @@ public sealed class WhisperTranscriptionService : IDisposable
             {
                 var (rid, _) = WhisperRuntimeDownloader.GetRuntimeInfo();
                 throw new InvalidOperationException(
-                    $"Failed to obtain Whisper runtime.\n{WhisperRuntimeDownloader.GetManualInstallInstructions(rid)}");
+                    $"Failed to obtain Whisper runtime. {WhisperRuntimeDownloader.LastError}\n{WhisperRuntimeDownloader.GetManualInstallInstructions(rid)}");
             }
 
-            // Step 2: Configure runtime paths AFTER ensuring correct variant is available.
-            // This must happen after EnsureRuntimeAsync so we don't point RuntimeOptions.LibraryPath
-            // at an AVX-compiled library on a non-AVX CPU (would cause SIGSEGV on Linux).
-            WhisperRuntimeDownloader.ConfigureRuntimePath();
-
-            // Verify the runtime can actually load
-            if (!WhisperRuntimeDownloader.CanLoadRuntime(out var loadError))
-            {
-                progress?.Report((0, 0, $"Runtime load check failed: {loadError}. Attempting fresh download..."));
-
-                // Force re-download
-                var freshSuccess = await WhisperRuntimeDownloader.EnsureRuntimeAsync(progress, ct);
-                if (freshSuccess)
-                {
-                    WhisperRuntimeDownloader.ConfigureRuntimePath();
-                    if (!WhisperRuntimeDownloader.CanLoadRuntime(out loadError))
-                        progress?.Report((0, 0, $"Downloaded runtime still can't load: {loadError}"));
-                    else
-                        progress?.Report((0, 0, "Fresh runtime download loaded successfully"));
-                }
-            }
-            else
-            {
-                var runtimePath = WhisperRuntimeDownloader.GetAvailableRuntimePath();
-                if (runtimePath != null)
-                    progress?.Report((0, 0, $"Runtime: {runtimePath}"));
-            }
-
-            // Step 3: Download model if needed
+            // Step 2: Download model if needed
             var modelPath = await WhisperModelDownloader.EnsureModelAsync(
                 _modelSize, _language, progress, ct);
 
@@ -158,14 +129,6 @@ public sealed class WhisperTranscriptionService : IDisposable
 
             var fileInfo = new FileInfo(modelPath);
             progress?.Report((0, 0, $"Model file: {fileInfo.Length / 1024 / 1024}MB at {modelPath}"));
-
-            // On Linux, check for missing shared library dependencies before loading.
-            // Missing deps cause segfault instead of a catchable exception.
-            var depCheck = WhisperRuntimeDownloader.CheckLinuxDependencies();
-            if (depCheck != null)
-                throw new InvalidOperationException(
-                    $"Whisper native library has missing system dependencies:\n{depCheck}\n\n" +
-                    "Install missing libraries and try again.");
 
             try
             {
@@ -442,33 +405,51 @@ public sealed class WhisperTranscriptionService : IDisposable
     /// </summary>
     private static async Task<float[]> ConvertToSamplesAsync(string audioPath, CancellationToken ct)
     {
-        return await Task.Run(() =>
+        // CLI and chunked transcription already supply mono PCM at 16 kHz.
+        if (Path.GetExtension(audioPath).Equals(".wav", StringComparison.OrdinalIgnoreCase))
         {
-            using var reader = new AudioFileReader(audioPath);
-            ISampleProvider provider = reader;
+            await using var stream = File.OpenRead(audioPath);
+            try
+            {
+                var parser = new WaveParser(stream);
+                await parser.InitializeAsync(ct);
+                if (parser.SampleRate == 16000)
+                    return await parser.GetAvgSamplesAsync(ct);
+            }
+            catch (NotSupportedWaveException)
+            {
+                // FFmpeg also handles compressed WAV and other sample rates.
+            }
+        }
 
-            // Resample to 16kHz if needed
-            if (reader.WaveFormat.SampleRate != 16000) provider = new WdlResamplingSampleProvider(reader, 16000);
-
-            // Convert to mono if needed
-            if (provider.WaveFormat.Channels > 1)
-                provider = new StereoToMonoSampleProvider(provider)
-                {
-                    LeftVolume = 0.5f,
-                    RightVolume = 0.5f
-                };
-
-            // Read all samples
-            var samples = new List<float>();
-            var buffer = new float[16000]; // 1 second buffer
-            int samplesRead;
-
-            while ((samplesRead = provider.Read(buffer, 0, buffer.Length)) > 0)
-                for (var i = 0; i < samplesRead; i++)
-                    samples.Add(buffer[i]);
-
-            return samples.ToArray();
-        }, ct);
+        // Library callers can pass other audio formats directly.
+        var start = new ProcessStartInfo
+        {
+            FileName = ChunkedTranscriber.FindFFmpegFallback()
+                ?? throw new InvalidOperationException("Install FFmpeg to transcribe audio other than 16 kHz PCM WAV."),
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            ArgumentList = { "-nostdin", "-v", "error", "-i", Path.GetFullPath(audioPath),
+                "-vn", "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1" }
+        };
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start FFmpeg.");
+        using var output = new MemoryStream();
+        try
+        {
+            var errors = process.StandardError.ReadToEndAsync(ct);
+            await process.StandardOutput.BaseStream.CopyToAsync(output, ct);
+            await process.WaitForExitAsync(ct);
+            var message = await errors;
+            if (process.ExitCode != 0 || output.Length == 0)
+                throw new InvalidDataException($"FFmpeg could not decode audio. {message}");
+            return MemoryMarshal.Cast<byte, float>(output.GetBuffer().AsSpan(0, (int)output.Length)).ToArray();
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(true);
+        }
     }
 }
 

@@ -1,6 +1,5 @@
 using System.Text.RegularExpressions;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Core.Tests;
 
@@ -9,16 +8,16 @@ public class BrailleRendererTests : IDisposable
     // Braille character range: U+2800 to U+28FF
     private const char BrailleBase = '\u2800';
     private const char BrailleMax = '\u28FF';
-    private readonly List<Image<Rgba32>> _disposableImages = new();
+    private readonly List<PixelImage> _disposableImages = new();
 
     public void Dispose()
     {
         foreach (var image in _disposableImages) image.Dispose();
     }
 
-    private Image<Rgba32> CreateTestImage(int width, int height, Rgba32 color)
+    private PixelImage CreateTestImage(int width, int height, Rgba32 color)
     {
-        var image = new Image<Rgba32>(width, height, color);
+        var image = new PixelImage(width, height, color);
         _disposableImages.Add(image);
         return image;
     }
@@ -53,7 +52,7 @@ public class BrailleRendererTests : IDisposable
             MaxHeight = 10
         });
 
-        var image = CreateTestImage(100, 100, Color.White);
+        var image = CreateTestImage(100, 100, new Rgba32(255, 255, 255, 255));
         var output = renderer.RenderImage(image);
 
         Assert.NotNull(output);
@@ -69,7 +68,7 @@ public class BrailleRendererTests : IDisposable
             MaxHeight = 10
         });
 
-        var image = CreateTestImage(100, 100, Color.Gray);
+        var image = CreateTestImage(100, 100, new Rgba32(128, 128, 128, 255));
         var output = renderer.RenderImage(image);
 
         // Check if output contains braille characters
@@ -87,7 +86,7 @@ public class BrailleRendererTests : IDisposable
             UseColor = true
         });
 
-        var image = CreateTestImage(100, 100, Color.Blue);
+        var image = CreateTestImage(100, 100, new Rgba32(0, 0, 255, 255));
         var output = renderer.RenderImage(image);
 
         Assert.Contains("\x1b[", output);
@@ -109,8 +108,8 @@ public class BrailleRendererTests : IDisposable
             Gamma = 1.0f
         });
 
-        var image = CreateTestImage(2, 4, new Rgba32(240, 150, 80));
-        image[0, 0] = new Rgba32(0, 0, 0);
+        var image = CreateTestImage(2, 4, new Rgba32(240, 150, 80, 255));
+        image[0, 0] = new Rgba32(0, 0, 0, 255);
         var output = renderer.RenderImage(image);
 
         var match = Regex.Match(output, "\x1b\\[38;2;(\\d+);(\\d+);(\\d+)m");
@@ -130,7 +129,7 @@ public class BrailleRendererTests : IDisposable
             UseColor = false
         });
 
-        var image = CreateTestImage(100, 100, Color.Blue);
+        var image = CreateTestImage(100, 100, new Rgba32(0, 0, 255, 255));
         var output = renderer.RenderImage(image);
 
         Assert.DoesNotContain("\x1b[", output);
@@ -146,7 +145,7 @@ public class BrailleRendererTests : IDisposable
             CharacterAspectRatio = 0.5f
         });
 
-        var image = CreateTestImage(500, 500, Color.Gray);
+        var image = CreateTestImage(500, 500, new Rgba32(128, 128, 128, 255));
         var output = renderer.RenderImage(image);
 
         var lines = output.Split('\n');
@@ -177,7 +176,7 @@ public class BrailleRendererTests : IDisposable
             UseColor = false
         });
 
-        var image = CreateTestImage(200, 200, Color.Gray);
+        var image = CreateTestImage(200, 200, new Rgba32(128, 128, 128, 255));
 
         var output1 = renderer1.RenderImage(image);
         var output2 = renderer2.RenderImage(image);
@@ -206,7 +205,7 @@ public class BrailleRendererTests : IDisposable
             UseColor = false
         });
 
-        var image = CreateTestImage(80, 80, Color.White);
+        var image = CreateTestImage(80, 80, new Rgba32(255, 255, 255, 255));
         var output = renderer.RenderImage(image);
 
         var lines = output.Split('\n');
@@ -228,7 +227,7 @@ public class BrailleRendererTests : IDisposable
             Invert = true // Dark terminal: bright pixels = dots
         });
 
-        var image = CreateTestImage(20, 20, Color.White);
+        var image = CreateTestImage(20, 20, new Rgba32(255, 255, 255, 255));
         var output = renderer.RenderImage(image);
 
         // White on dark terminal should show as filled braille
@@ -248,7 +247,7 @@ public class BrailleRendererTests : IDisposable
             Invert = true // Dark terminal: dark pixels = no dots
         });
 
-        var image = CreateTestImage(20, 20, Color.Black);
+        var image = CreateTestImage(20, 20, new Rgba32(0, 0, 0, 255));
         var output = renderer.RenderImage(image);
 
         // Black on dark terminal should show as empty braille (or spaces)
@@ -268,7 +267,7 @@ public class BrailleRendererTests : IDisposable
             UseColor = false
         });
 
-        var image = CreateTestImage(100, 100, Color.Gray);
+        var image = CreateTestImage(100, 100, new Rgba32(128, 128, 128, 255));
         var output = renderer.RenderImage(image);
 
         // Should still work without errors
@@ -286,7 +285,7 @@ public class BrailleRendererTests : IDisposable
             UseColor = true
         });
 
-        var image = CreateTestImage(20, 20, Color.Purple);
+        var image = CreateTestImage(20, 20, new Rgba32(128, 0, 128, 255));
         var output = renderer.RenderImage(image);
 
         Assert.EndsWith("\x1b[0m", output.TrimEnd('\n'));
@@ -303,7 +302,7 @@ public class BrailleRendererTests : IDisposable
             MaxHeight = 50
         });
 
-        var image = CreateTestImage(200, 200, Color.Cyan);
+        var image = CreateTestImage(200, 200, new Rgba32(0, 255, 255, 255));
         var output = renderer.RenderImage(image);
 
         var lines = output.Split('\n');
@@ -330,7 +329,7 @@ public class BrailleRendererTests : IDisposable
             Gamma = 0.65f // Default gamma
         });
 
-        var image = CreateTestImage(20, 20, Color.Black);
+        var image = CreateTestImage(20, 20, new Rgba32(0, 0, 0, 255));
         var output = renderer.RenderImage(image);
 
         // Black image should NOT contain white color codes (255;255;255)

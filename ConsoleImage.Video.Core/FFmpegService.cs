@@ -4,8 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ConsoleImage.Core;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Video.Core;
 
@@ -420,7 +419,7 @@ public sealed class FFmpegService : IDisposable
     ///     Automatically retries without hardware acceleration if hwaccel fails.
     /// </summary>
     /// <param name="codec">Optional codec hint to detect problematic codecs for hwaccel.</param>
-    public async IAsyncEnumerable<Image<Rgba32>> StreamFramesAsync(
+    public async IAsyncEnumerable<PixelImage> StreamFramesAsync(
         string videoPath,
         int outputWidth,
         int outputHeight,
@@ -491,11 +490,11 @@ public sealed class FFmpegService : IDisposable
     /// </summary>
     private readonly struct StreamFrameResult
     {
-        public Image<Rgba32>? Image { get; init; }
+        public PixelImage? Image { get; init; }
         public bool IsHwAccelFailure { get; init; }
         public string? ErrorMessage { get; init; }
 
-        public static StreamFrameResult FromImage(Image<Rgba32> image) => new() { Image = image };
+        public static StreamFrameResult FromImage(PixelImage image) => new() { Image = image };
 
         public static StreamFrameResult HwAccelFailure(string error) =>
             new() { IsHwAccelFailure = true, ErrorMessage = error };
@@ -526,7 +525,7 @@ public sealed class FFmpegService : IDisposable
         if (!string.IsNullOrEmpty(hwDownload))
             filters.Add(hwDownload.TrimEnd(','));
 
-        filters.Add($"scale={outputWidth}:{outputHeight}:flags=fast_bilinear");
+        filters.Add($"scale={outputWidth}:{outputHeight}:flags=lanczos+accurate_rnd");
 
         // Frame stepping via select filter
         if (frameStep > 1)
@@ -627,7 +626,7 @@ public sealed class FFmpegService : IDisposable
                 }
 
                 // Create image from raw RGBA data
-                var image = Image.LoadPixelData<Rgba32>(buffer, outputWidth, outputHeight);
+                var image = PixelImage.LoadPixelData(buffer, outputWidth, outputHeight);
 
                 // Skip potentially corrupted frames at start from some codecs
                 // Some codecs output garbage frames before keyframes are fully decoded
@@ -719,7 +718,7 @@ public sealed class FFmpegService : IDisposable
     ///     Returns the frame as an Image for direct processing.
     ///     Automatically retries without hardware acceleration if hwaccel fails.
     /// </summary>
-    public async Task<Image<Rgba32>?> ExtractFrameAsync(
+    public async Task<PixelImage?> ExtractFrameAsync(
         string videoPath,
         double timestamp,
         int? width = null,
@@ -772,7 +771,7 @@ public sealed class FFmpegService : IDisposable
         return null;
     }
 
-    private async Task<Image<Rgba32>?> ExtractFrameCoreAsync(
+    private async Task<PixelImage?> ExtractFrameCoreAsync(
         string videoPath,
         double timestamp,
         int outputWidth,
@@ -786,7 +785,7 @@ public sealed class FFmpegService : IDisposable
         var filters = new List<string>();
         if (!string.IsNullOrEmpty(hwDownload))
             filters.Add(hwDownload.TrimEnd(','));
-        filters.Add($"scale={outputWidth}:{outputHeight}:flags=fast_bilinear");
+        filters.Add($"scale={outputWidth}:{outputHeight}:flags=lanczos+accurate_rnd");
         filters.Add("format=rgba");
 
         var filterChain = string.Join(",", filters);
@@ -827,7 +826,7 @@ public sealed class FFmpegService : IDisposable
 
         if (bytesRead < frameSize) return null;
 
-        return Image.LoadPixelData<Rgba32>(buffer, outputWidth, outputHeight);
+        return PixelImage.LoadPixelData(buffer, outputWidth, outputHeight);
     }
 
     /// <summary>
@@ -835,7 +834,7 @@ public sealed class FFmpegService : IDisposable
     ///     Useful for thumbnail generation where exact timestamp accuracy is not required.
     ///     Uses -skip_frame nokey for ~100x faster extraction.
     /// </summary>
-    public async Task<Image<Rgba32>?> ExtractFrameFastAsync(
+    public async Task<PixelImage?> ExtractFrameFastAsync(
         string videoPath,
         double timestamp,
         int? width = null,
@@ -868,7 +867,7 @@ public sealed class FFmpegService : IDisposable
             }
         }
 
-        var filters = $"scale={outputWidth}:{outputHeight}:flags=fast_bilinear,format=rgba";
+        var filters = $"scale={outputWidth}:{outputHeight}:flags=lanczos+accurate_rnd,format=rgba";
 
         // Use -skip_frame nokey to only decode keyframes (much faster)
         // -vsync passthrough avoids frame duplication
@@ -908,7 +907,7 @@ public sealed class FFmpegService : IDisposable
 
         if (bytesRead < frameSize) return null;
 
-        return Image.LoadPixelData<Rgba32>(buffer, outputWidth, outputHeight);
+        return PixelImage.LoadPixelData(buffer, outputWidth, outputHeight);
     }
 
     /// <summary>
@@ -916,7 +915,7 @@ public sealed class FFmpegService : IDisposable
     ///     Uses select filter with I-frame detection - much faster than scene detection.
     ///     Great for generating scrub bar thumbnails.
     /// </summary>
-    public async IAsyncEnumerable<(double Timestamp, Image<Rgba32> Frame)> ExtractKeyframeThumbnailsAsync(
+    public async IAsyncEnumerable<(double Timestamp, PixelImage Frame)> ExtractKeyframeThumbnailsAsync(
         string videoPath,
         int outputWidth,
         int outputHeight,
@@ -942,7 +941,7 @@ public sealed class FFmpegService : IDisposable
         // Select only I-frames, scale down, limit count
         // The showinfo filter gives us the timestamp
         var filters =
-            $"select='eq(pict_type,I)',scale={outputWidth}:{outputHeight}:flags=fast_bilinear,format=rgba,showinfo";
+            $"select='eq(pict_type,I)',scale={outputWidth}:{outputHeight}:flags=lanczos+accurate_rnd,format=rgba,showinfo";
 
         // Output raw frames - limit to maxCount
         var args =
@@ -983,7 +982,7 @@ public sealed class FFmpegService : IDisposable
             }
 
             // Create image from raw RGBA data
-            var image = Image.LoadPixelData<Rgba32>(buffer, outputWidth, outputHeight);
+            var image = PixelImage.LoadPixelData(buffer, outputWidth, outputHeight);
 
             // Estimate timestamp based on position (we can't easily parse showinfo from pipe)
             // For thumbnails, uniform distribution is fine
@@ -1007,14 +1006,14 @@ public sealed class FFmpegService : IDisposable
     /// <summary>
     ///     Extract frames at specific timestamps.
     /// </summary>
-    public async Task<List<(double Timestamp, Image<Rgba32> Frame)>> ExtractFramesAtTimestampsAsync(
+    public async Task<List<(double Timestamp, PixelImage Frame)>> ExtractFramesAtTimestampsAsync(
         string videoPath,
         IEnumerable<double> timestamps,
         int? width = null,
         int? height = null,
         CancellationToken ct = default)
     {
-        var results = new List<(double, Image<Rgba32>)>();
+        var results = new List<(double, PixelImage)>();
 
         // Sort timestamps for sequential seeking
         var sortedTimestamps = timestamps.OrderBy(t => t).ToList();

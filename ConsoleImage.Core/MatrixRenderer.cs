@@ -5,9 +5,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OneImage;
 
 namespace ConsoleImage.Core;
 
@@ -16,6 +14,9 @@ namespace ConsoleImage.Core;
 /// </summary>
 public class MatrixOptions
 {
+    /// <summary>Copy the settings for an independent playback session.</summary>
+    public MatrixOptions Clone() => (MatrixOptions)MemberwiseClone();
+
     /// <summary>
     ///     Base color for the Matrix effect. Default is classic Matrix green.
     ///     Set to null to use full-color mode (colors from source image).
@@ -201,10 +202,6 @@ public class MatrixOptions
 /// </summary>
 public class MatrixRenderer : IDisposable
 {
-    // Matrix character sets - katakana version and ASCII fallback
-    private static readonly char[] KatakanaCharacters = BuildKatakanaCharacterSet();
-    private static readonly char[] AsciiCharacters = BuildAsciiCharacterSet();
-
     // Constant character groups used by the character-set builders (CA1861)
     private static readonly char[] MatrixSymbols = [':', '.', '"', '=', '*', '+', '-', '<', '>', '|', '_', '\\', '/', '^'];
     private static readonly char[] LatinReversedUpper = ['Z', 'Y', 'X', 'W', 'V', 'U', 'T', 'S', 'R', 'Q', 'P', 'O', 'N', 'M'];
@@ -223,6 +220,10 @@ public class MatrixRenderer : IDisposable
         ':', '.', '"', '=', '*', '+', '-', '<', '>', '|', '_', '\\', '/', '^', '@', '#', '$', '%', '&', '!', '?',
         '~', ';', '{', '}', '[', ']', '(', ')'
     ];
+
+    // Matrix character sets - katakana version and ASCII fallback
+    private static readonly char[] KatakanaCharacters = BuildKatakanaCharacterSet();
+    private static readonly char[] AsciiCharacters = BuildAsciiCharacterSet();
 
     // Default background
     private static readonly Rgba32 BackgroundColor = new(0, 0, 0, 255);
@@ -386,7 +387,7 @@ public class MatrixRenderer : IDisposable
     ///     The image brightness influences rain density and appearance.
     ///     In full-color mode, source colors are used with Matrix lighting.
     /// </summary>
-    public MatrixFrame RenderImage(Image<Rgba32> image)
+    public MatrixFrame RenderImage(PixelImage image)
     {
         var (charWidth, charHeight) = CalculateMatrixDimensions(image.Width, image.Height);
 
@@ -395,7 +396,7 @@ public class MatrixRenderer : IDisposable
             _state.Initialize(charWidth, charHeight, _random, _matrixOptions);
 
         // Resize image for sampling
-        using var resized = image.Clone(ctx => ctx.Resize(charWidth, charHeight));
+        using var resized = image.Resized(charWidth, charHeight);
 
         // Sample brightness, colors, and edges from image
         var (brightness, colors, edges) = SampleImageData(resized);
@@ -417,7 +418,7 @@ public class MatrixRenderer : IDisposable
     /// </summary>
     public MatrixFrame RenderFile(string filePath)
     {
-        using var image = Image.Load<Rgba32>(filePath);
+        using var image = PixelImage.Load(filePath);
         return RenderImage(image);
     }
 
@@ -426,7 +427,7 @@ public class MatrixRenderer : IDisposable
     /// </summary>
     public MatrixFrame RenderStream(Stream stream)
     {
-        using var image = Image.Load<Rgba32>(stream);
+        using var image = PixelImage.Load(stream);
         return RenderImage(image);
     }
 
@@ -436,7 +437,7 @@ public class MatrixRenderer : IDisposable
     /// </summary>
     public List<MatrixFrame> RenderGif(string filePath)
     {
-        using var image = Image.Load<Rgba32>(filePath);
+        using var image = PixelImage.Load(filePath);
         return RenderGifInternal(image);
     }
 
@@ -445,7 +446,7 @@ public class MatrixRenderer : IDisposable
     /// </summary>
     public List<MatrixFrame> RenderGifStream(Stream stream)
     {
-        using var image = Image.Load<Rgba32>(stream);
+        using var image = PixelImage.Load(stream);
         return RenderGifInternal(image);
     }
 
@@ -480,7 +481,7 @@ public class MatrixRenderer : IDisposable
     /// </summary>
     /// <param name="image">Source image to overlay rain on</param>
     /// <param name="frameCount">Number of frames to generate</param>
-    public IEnumerable<MatrixFrame> RenderContinuous(Image<Rgba32> image, int frameCount)
+    public IEnumerable<MatrixFrame> RenderContinuous(PixelImage image, int frameCount)
     {
         var (charWidth, charHeight) = CalculateMatrixDimensions(image.Width, image.Height);
 
@@ -489,7 +490,7 @@ public class MatrixRenderer : IDisposable
             _state.Initialize(charWidth, charHeight, _random, _matrixOptions);
 
         // Resize image once for sampling
-        using var resized = image.Clone(ctx => ctx.Resize(charWidth, charHeight));
+        using var resized = image.Resized(charWidth, charHeight);
         var (brightness, colors, edges) = SampleImageData(resized);
 
         var delayMs = 1000 / Math.Max(1, _matrixOptions.TargetFps);
@@ -527,7 +528,7 @@ public class MatrixRenderer : IDisposable
         }
     }
 
-    private List<MatrixFrame> RenderGifInternal(Image<Rgba32> image)
+    private List<MatrixFrame> RenderGifInternal(PixelImage image)
     {
         var frames = new List<MatrixFrame>();
         var (charWidth, charHeight) = CalculateMatrixDimensions(image.Width, image.Height);
@@ -540,8 +541,8 @@ public class MatrixRenderer : IDisposable
 
         for (var i = 0; i < image.Frames.Count; i += frameStep)
         {
-            using var frameImage = image.Frames.CloneFrame(i);
-            using var resized = frameImage.Clone(ctx => ctx.Resize(charWidth, charHeight));
+            using var frameImage = image.CloneFrame(i);
+            using var resized = frameImage.Resized(charWidth, charHeight);
 
             var (brightness, colors, edges) = SampleImageData(resized);
 
@@ -595,7 +596,7 @@ public class MatrixRenderer : IDisposable
         return frames;
     }
 
-    private (float[] brightness, Rgba32[] colors, float[] edges) SampleImageData(Image<Rgba32> image)
+    private (float[] brightness, Rgba32[] colors, float[] edges) SampleImageData(PixelImage image)
     {
         var width = image.Width;
         var height = image.Height;

@@ -1,6 +1,6 @@
 # mostlylucid.consoleimage.video
 
-**Version 2.0** - Real-time video to ASCII art rendering using FFmpeg for .NET 10.
+Real-time video to ASCII art rendering using FFmpeg for .NET 11.
 
 [![NuGet](https://img.shields.io/nuget/v/mostlylucid.consoleimage.video.svg)](https://www.nuget.org/packages/mostlylucid.consoleimage.video/)
 [![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](https://unlicense.org)

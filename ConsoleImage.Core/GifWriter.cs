@@ -1,12 +1,8 @@
 using System.Text;
 using System.Text.RegularExpressions;
-using SixLabors.Fonts;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Drawing.Processing;
-using SixLabors.ImageSharp.Formats.Gif;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
-using SixLabors.ImageSharp.Processing.Processors.Quantization;
+using OneImage;
+using OneImage.Text;
+using System.Numerics;
 
 namespace ConsoleImage.Core;
 
@@ -30,7 +26,7 @@ public class GifWriter : IDisposable
         new(@"\x1b\[[0-9;?]*[A-Za-z]", RegexOptions.Compiled);
 
     private readonly List<(string Content, int DelayMs)> _frames = [];
-    private readonly List<(Image<Rgba32> Image, int DelayMs)> _imageFrames = [];
+    private readonly List<(PixelImage Image, int DelayMs)> _imageFrames = [];
     private readonly GifWriterOptions _options;
     private bool _disposed;
     private bool _useImageMode;
@@ -78,7 +74,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Add a frame directly from an image (for high-fidelity modes like ColorBlocks/Braille).
     /// </summary>
-    public void AddImageFrame(Image<Rgba32> image, int delayMs = 100)
+    public void AddImageFrame(PixelImage image, int delayMs = 100)
     {
         _useImageMode = true;
         // Clone the image since the caller may dispose it
@@ -123,7 +119,7 @@ public class GifWriter : IDisposable
     /// <param name="image">The source image.</param>
     /// <param name="subtitle">Subtitle text to burn into the image.</param>
     /// <param name="delayMs">Frame delay in milliseconds.</param>
-    public void AddImageFrameWithSubtitle(Image<Rgba32> image, string? subtitle, int delayMs = 100)
+    public void AddImageFrameWithSubtitle(PixelImage image, string? subtitle, int delayMs = 100)
     {
         if (string.IsNullOrEmpty(subtitle))
         {
@@ -146,7 +142,7 @@ public class GifWriter : IDisposable
     /// <param name="subtitle">Subtitle text to burn into the image (displayed above status).</param>
     /// <param name="statusLine">Status line text to burn at the very bottom.</param>
     /// <param name="delayMs">Frame delay in milliseconds.</param>
-    public void AddImageFrameWithOverlays(Image<Rgba32> image, string? subtitle, string? statusLine, int delayMs = 100)
+    public void AddImageFrameWithOverlays(PixelImage image, string? subtitle, string? statusLine, int delayMs = 100)
     {
         if (string.IsNullOrEmpty(subtitle) && string.IsNullOrEmpty(statusLine))
         {
@@ -165,7 +161,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Burn subtitle text into an image at the bottom with outline effect.
     /// </summary>
-    private static void BurnSubtitleIntoImage(Image<Rgba32> image, string subtitle)
+    private static void BurnSubtitleIntoImage(PixelImage image, string subtitle)
     {
         var lines = subtitle.Split('\n', StringSplitOptions.RemoveEmptyEntries).Take(2).ToArray();
         if (lines.Length == 0) return;
@@ -183,15 +179,15 @@ public class GifWriter : IDisposable
             return;
         }
 
-        var textColor = Color.White;
-        var outlineColor = Color.Black;
+        var textColor = new Rgba32(255, 255, 255, 255);
+        var outlineColor = new Rgba32(0, 0, 0, 255);
 
         // Calculate positions - center text at bottom of image
         var bottomMargin = image.Height / 20;
         var lineHeight = fontSize + 4;
         var startY = image.Height - bottomMargin - lines.Length * lineHeight;
 
-        image.Mutate(ctx =>
+        image.Draw(ctx =>
         {
             for (var i = 0; i < lines.Length; i++)
             {
@@ -199,10 +195,10 @@ public class GifWriter : IDisposable
                 if (string.IsNullOrEmpty(text)) continue;
 
                 // Measure text to center it
-                var textOptions = new RichTextOptions(font)
+                var textOptions = new TextOptions(font)
                 {
                     HorizontalAlignment = HorizontalAlignment.Center,
-                    Origin = new PointF(image.Width / 2f, startY + i * lineHeight)
+                    Origin = new Vector2(image.Width / 2f, startY + i * lineHeight)
                 };
 
                 // Draw outline (4 offsets)
@@ -215,16 +211,16 @@ public class GifWriter : IDisposable
 
                 foreach (var (dx, dy) in offsets)
                 {
-                    var outlineOptions = new RichTextOptions(font)
+                    var outlineOptions = new TextOptions(font)
                     {
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Origin = new PointF(image.Width / 2f + dx, startY + i * lineHeight + dy)
+                        Origin = new Vector2(image.Width / 2f + dx, startY + i * lineHeight + dy)
                     };
-                    ctx.DrawText(outlineOptions, text, outlineColor);
+                    ctx.DrawText(text, outlineOptions, outlineColor);
                 }
 
                 // Draw main text
-                ctx.DrawText(textOptions, text, textColor);
+                ctx.DrawText(text, textOptions, textColor);
             }
         });
     }
@@ -233,7 +229,7 @@ public class GifWriter : IDisposable
     ///     Burn subtitle and status line text into an image with outline effect.
     ///     Subtitle appears above the status line at the bottom of the image.
     /// </summary>
-    public static void BurnOverlaysIntoImage(Image<Rgba32> image, string? subtitle, string? statusLine)
+    public static void BurnOverlaysIntoImage(PixelImage image, string? subtitle, string? statusLine)
     {
         var subtitleLines = string.IsNullOrEmpty(subtitle)
             ? Array.Empty<string>()
@@ -259,9 +255,9 @@ public class GifWriter : IDisposable
             return;
         }
 
-        var textColor = Color.White;
-        var outlineColor = Color.Black;
-        var statusColor = Color.FromRgb(180, 180, 180); // Dim gray for status
+        var textColor = new Rgba32(255, 255, 255, 255);
+        var outlineColor = new Rgba32(0, 0, 0, 255);
+        var statusColor = new Rgba32(180, 180, 180, 255); // Dim gray for status
 
         // Calculate positions from bottom up
         var bottomMargin = image.Height / 30;
@@ -274,7 +270,7 @@ public class GifWriter : IDisposable
         // Subtitle above status
         var subtitleStartY = statusY - subtitleLines.Length * lineHeight - (hasStatus ? 4 : 0);
 
-        image.Mutate(ctx =>
+        image.Draw(ctx =>
         {
             // Draw subtitle lines
             for (var i = 0; i < subtitleLines.Length; i++)
@@ -282,10 +278,10 @@ public class GifWriter : IDisposable
                 var text = subtitleLines[i].Trim();
                 if (string.IsNullOrEmpty(text)) continue;
 
-                var textOptions = new RichTextOptions(font)
+                var textOptions = new TextOptions(font)
                 {
                     HorizontalAlignment = HorizontalAlignment.Center,
-                    Origin = new PointF(image.Width / 2f, subtitleStartY + i * lineHeight)
+                    Origin = new Vector2(image.Width / 2f, subtitleStartY + i * lineHeight)
                 };
 
                 // Draw outline
@@ -298,15 +294,15 @@ public class GifWriter : IDisposable
 
                 foreach (var (dx, dy) in offsets)
                 {
-                    var outlineOptions = new RichTextOptions(font)
+                    var outlineOptions = new TextOptions(font)
                     {
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Origin = new PointF(image.Width / 2f + dx, subtitleStartY + i * lineHeight + dy)
+                        Origin = new Vector2(image.Width / 2f + dx, subtitleStartY + i * lineHeight + dy)
                     };
-                    ctx.DrawText(outlineOptions, text, outlineColor);
+                    ctx.DrawText(text, outlineOptions, outlineColor);
                 }
 
-                ctx.DrawText(textOptions, text, textColor);
+                ctx.DrawText(text, textOptions, textColor);
             }
 
             // Draw status line
@@ -315,10 +311,10 @@ public class GifWriter : IDisposable
                 // Strip ANSI codes from status for image rendering
                 var cleanStatus = StripAnsi(statusText!);
 
-                var statusOptions = new RichTextOptions(statusFont)
+                var statusOptions = new TextOptions(statusFont)
                 {
                     HorizontalAlignment = HorizontalAlignment.Center,
-                    Origin = new PointF(image.Width / 2f, statusY)
+                    Origin = new Vector2(image.Width / 2f, statusY)
                 };
 
                 // Draw outline for status
@@ -331,15 +327,15 @@ public class GifWriter : IDisposable
 
                 foreach (var (dx, dy) in offsets)
                 {
-                    var outlineOptions = new RichTextOptions(statusFont)
+                    var outlineOptions = new TextOptions(statusFont)
                     {
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Origin = new PointF(image.Width / 2f + dx, statusY + dy)
+                        Origin = new Vector2(image.Width / 2f + dx, statusY + dy)
                     };
-                    ctx.DrawText(outlineOptions, cleanStatus, outlineColor);
+                    ctx.DrawText(cleanStatus, outlineOptions, outlineColor);
                 }
 
-                ctx.DrawText(statusOptions, cleanStatus, statusColor);
+                ctx.DrawText(cleanStatus, statusOptions, statusColor);
             }
         });
     }
@@ -369,8 +365,8 @@ public class GifWriter : IDisposable
                     return family.CreateFont(size, FontStyle.Bold);
 
             // Fall back to any available font
-            var fallback = SystemFonts.Families.FirstOrDefault();
-            if (fallback.Name != null)
+            var fallback = SystemFonts.FamilyNames.Select(SystemFonts.Get).FirstOrDefault();
+            if (fallback != null)
                 return fallback.CreateFont(size, FontStyle.Bold);
         }
         catch
@@ -408,8 +404,8 @@ public class GifWriter : IDisposable
     /// <param name="scale">Scale factor for output (default: 1.0).</param>
     /// <param name="backgroundColor">Background color (default: black).</param>
     /// <returns>The rendered image.</returns>
-    public static Image<Rgba32> RenderBrailleFrameToImage(BrailleFrame frame, float scale = 1.0f,
-        Color? backgroundColor = null)
+    public static PixelImage RenderBrailleFrameToImage(BrailleFrame frame, float scale = 1.0f,
+        Rgba32? backgroundColor = null)
     {
         var lines = frame.Content.Split('\n');
         var charWidth = lines.Max(l => StripAnsi(l).Length);
@@ -420,8 +416,8 @@ public class GifWriter : IDisposable
         var pixelHeight = charHeight * 4;
 
         var dotSize = Math.Max(1, (int)(scale * 2));
-        var image = new Image<Rgba32>(Math.Max(1, pixelWidth * dotSize), Math.Max(1, pixelHeight * dotSize));
-        image.Mutate(ctx => ctx.Fill(backgroundColor ?? Color.Black));
+        var image = new PixelImage(Math.Max(1, pixelWidth * dotSize), Math.Max(1, pixelHeight * dotSize));
+        image.Clear(backgroundColor ?? new Rgba32(0, 0, 0, 255));
 
         for (var lineY = 0; lineY < lines.Length; lineY++)
         {
@@ -430,8 +426,8 @@ public class GifWriter : IDisposable
             {
                 var (brailleChar, fgColor, bgColor) = cells[x];
                 var dots = DecodeBraille(brailleChar);
-                var fgPixel = ToRgba32(fgColor);
-                var bgPixel = ToRgba32(bgColor);
+                var fgPixel = fgColor;
+                var bgPixel = bgColor;
 
                 for (var dy = 0; dy < 4; dy++)
                 for (var dx = 0; dx < 2; dx++)
@@ -457,16 +453,16 @@ public class GifWriter : IDisposable
     /// <param name="scale">Scale factor for output (default: 1.0).</param>
     /// <param name="backgroundColor">Background color (default: black).</param>
     /// <returns>The rendered image.</returns>
-    public static Image<Rgba32> RenderColorBlockFrameToImage(ColorBlockFrame frame, float scale = 1.0f,
-        Color? backgroundColor = null)
+    public static PixelImage RenderColorBlockFrameToImage(ColorBlockFrame frame, float scale = 1.0f,
+        Rgba32? backgroundColor = null)
     {
         var lines = frame.Content.Split('\n');
         var width = lines.Max(l => StripAnsi(l).Length);
         var height = lines.Length * 2; // 2 pixels per row
 
         var pixelSize = Math.Max(1, (int)(scale * 4));
-        var image = new Image<Rgba32>(Math.Max(1, width * pixelSize), Math.Max(1, height * pixelSize));
-        image.Mutate(ctx => ctx.Fill(backgroundColor ?? Color.Black));
+        var image = new PixelImage(Math.Max(1, width * pixelSize), Math.Max(1, height * pixelSize));
+        image.Clear(backgroundColor ?? new Rgba32(0, 0, 0, 255));
 
         for (var lineY = 0; lineY < lines.Length; lineY++)
         {
@@ -478,12 +474,12 @@ public class GifWriter : IDisposable
                 // Draw top pixel
                 for (var py = 0; py < pixelSize; py++)
                 for (var px = 0; px < pixelSize; px++)
-                    image[x * pixelSize + px, lineY * 2 * pixelSize + py] = ToRgba32(topColor);
+                    image[x * pixelSize + px, lineY * 2 * pixelSize + py] = topColor;
 
                 // Draw bottom pixel
                 for (var py = 0; py < pixelSize; py++)
                 for (var px = 0; px < pixelSize; px++)
-                    image[x * pixelSize + px, (lineY * 2 + 1) * pixelSize + py] = ToRgba32(bottomColor);
+                    image[x * pixelSize + px, (lineY * 2 + 1) * pixelSize + py] = bottomColor;
             }
         }
 
@@ -499,14 +495,14 @@ public class GifWriter : IDisposable
     /// <param name="scale">Scale factor for output (default: 1.0).</param>
     /// <param name="backgroundColor">Background color (default: black).</param>
     /// <returns>The rendered image.</returns>
-    public static Image<Rgba32> RenderAnsiTextToImage(string ansiContent, int fontSize = 10, float scale = 1.0f,
-        Color? backgroundColor = null)
+    public static PixelImage RenderAnsiTextToImage(string ansiContent, int fontSize = 10, float scale = 1.0f,
+        Rgba32? backgroundColor = null)
     {
         var options = new GifWriterOptions
         {
             FontSize = fontSize,
             Scale = scale,
-            BackgroundColor = backgroundColor ?? Color.Black
+            BackgroundColor = backgroundColor ?? new Rgba32(0, 0, 0, 255)
         };
         using var writer = new GifWriter(options);
         return writer.RenderSingleFrameToImage(ansiContent);
@@ -515,7 +511,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Render a single ANSI text frame to an image (instance method for access to options).
     /// </summary>
-    private Image<Rgba32> RenderSingleFrameToImage(string content)
+    private PixelImage RenderSingleFrameToImage(string content)
     {
         var lines = content.Split('\n');
         var maxWidth = lines.Max(l => StripAnsi(l).Length);
@@ -533,8 +529,8 @@ public class GifWriter : IDisposable
             ? GetMatrixFont(Math.Max(6, scaledFontSize))
             : GetMonospaceFont(Math.Max(6, scaledFontSize));
 
-        var image = new Image<Rgba32>(imageWidth, imageHeight);
-        image.Mutate(ctx => ctx.Fill(_options.BackgroundColor));
+        var image = new PixelImage(imageWidth, imageHeight);
+        image.Clear(_options.BackgroundColor);
 
         var y = scaledPadding;
         foreach (var line in lines)
@@ -546,11 +542,11 @@ public class GifWriter : IDisposable
         return image;
     }
 
-    private static List<(char BrailleChar, Color FgColor, Color BgColor)> ParseBrailleLineStatic(string line)
+    private static List<(char BrailleChar, Rgba32 FgColor, Rgba32 BgColor)> ParseBrailleLineStatic(string line)
     {
-        var result = new List<(char, Color, Color)>();
-        var currentFg = Color.White;
-        var currentBg = Color.Black;
+        var result = new List<(char, Rgba32, Rgba32)>();
+        var currentFg = new Rgba32(255, 255, 255, 255);
+        var currentBg = new Rgba32(0, 0, 0, 255);
 
         foreach (Match match in AnsiOrCharRegex.Matches(line))
             if (match.Groups[1].Success)
@@ -567,11 +563,11 @@ public class GifWriter : IDisposable
         return result;
     }
 
-    private static List<(Color Top, Color Bottom)> ParseColorBlockLineStatic(string line)
+    private static List<(Rgba32 Top, Rgba32 Bottom)> ParseColorBlockLineStatic(string line)
     {
-        var result = new List<(Color, Color)>();
-        var currentFg = Color.White;
-        var currentBg = Color.Black;
+        var result = new List<(Rgba32, Rgba32)>();
+        var currentFg = new Rgba32(255, 255, 255, 255);
+        var currentBg = new Rgba32(0, 0, 0, 255);
 
         foreach (Match match in AnsiOrCharRegex.Matches(line))
             if (match.Groups[1].Success)
@@ -598,7 +594,7 @@ public class GifWriter : IDisposable
         return result;
     }
 
-    private static (Color Fg, Color Bg) ParseColorBlockCodesStatic(string[] codes, Color currentFg, Color currentBg)
+    private static (Rgba32 Fg, Rgba32 Bg) ParseColorBlockCodesStatic(string[] codes, Rgba32 currentFg, Rgba32 currentBg)
     {
         for (var i = 0; i < codes.Length; i++)
         {
@@ -607,8 +603,8 @@ public class GifWriter : IDisposable
             switch (code)
             {
                 case 0:
-                    currentFg = Color.White;
-                    currentBg = Color.Black;
+                    currentFg = new Rgba32(255, 255, 255, 255);
+                    currentBg = new Rgba32(0, 0, 0, 255);
                     break;
                 case 38: // Foreground
                     if (i + 1 < codes.Length && codes[i + 1] == "2" && i + 4 < codes.Length)
@@ -616,7 +612,7 @@ public class GifWriter : IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentFg = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentFg = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
 
@@ -627,7 +623,7 @@ public class GifWriter : IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentBg = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentBg = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
 
@@ -638,9 +634,9 @@ public class GifWriter : IDisposable
         return (currentFg, currentBg);
     }
 
-    private static Color ParseAnsiCodesStatic(string[] codes, Color currentColor)
+    private static Rgba32 ParseAnsiCodesStatic(string[] codes, Rgba32 currentColor)
     {
-        if (codes.Length == 0) return Color.White;
+        if (codes.Length == 0) return new Rgba32(255, 255, 255, 255);
 
         for (var i = 0; i < codes.Length; i++)
         {
@@ -649,7 +645,7 @@ public class GifWriter : IDisposable
             switch (code)
             {
                 case 0:
-                    currentColor = Color.Black; // Reset to background
+                    currentColor = new Rgba32(0, 0, 0, 255); // Reset to background
                     break;
                 case 38: // 24-bit or 256 foreground
                     if (i + 1 < codes.Length && codes[i + 1] == "2" && i + 4 < codes.Length)
@@ -658,7 +654,7 @@ public class GifWriter : IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentColor = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentColor = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
                     }
@@ -700,7 +696,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Render ColorBlockFrame to an image (2 pixels per character cell vertically).
     /// </summary>
-    private Image<Rgba32> RenderColorBlocksToImage(ColorBlockFrame frame)
+    private PixelImage RenderColorBlocksToImage(ColorBlockFrame frame)
     {
         return RenderColorBlockFrameToImage(frame, _options.Scale, _options.BackgroundColor);
     }
@@ -708,7 +704,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Render BrailleFrame to an image (2x4 dots per character cell).
     /// </summary>
-    private Image<Rgba32> RenderBrailleToImage(BrailleFrame frame)
+    private PixelImage RenderBrailleToImage(BrailleFrame frame)
     {
         return RenderBrailleFrameToImage(frame, _options.Scale, _options.BackgroundColor);
     }
@@ -716,7 +712,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Render MatrixFrame to an image with actual text characters (like ASCII mode).
     /// </summary>
-    private Image<Rgba32> RenderMatrixToImage(MatrixFrame frame)
+    private PixelImage RenderMatrixToImage(MatrixFrame frame)
     {
         var lines = frame.Content.Split('\n');
         var charWidth = lines.Max(l => StripAnsi(l).Length);
@@ -731,8 +727,8 @@ public class GifWriter : IDisposable
         var imageWidth = Math.Max(1, charWidth * charPixelWidth + scaledPadding * 2);
         var imageHeight = Math.Max(1, charHeight * charPixelHeight + scaledPadding * 2);
 
-        var image = new Image<Rgba32>(imageWidth, imageHeight);
-        image.Mutate(ctx => ctx.Fill(_options.BackgroundColor));
+        var image = new PixelImage(imageWidth, imageHeight);
+        image.Clear(_options.BackgroundColor);
 
         // Get a font that supports the Matrix characters (katakana, etc.)
         var font = GetMatrixFont(Math.Max(6, scaledFontSize));
@@ -749,7 +745,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Render MatrixFrame to an image as pixel blocks (for block mode Matrix).
     /// </summary>
-    private Image<Rgba32> RenderMatrixToImageAsBlocks(MatrixFrame frame)
+    private PixelImage RenderMatrixToImageAsBlocks(MatrixFrame frame)
     {
         var lines = frame.Content.Split('\n');
         var charWidth = lines.Max(l => StripAnsi(l).Length);
@@ -757,8 +753,8 @@ public class GifWriter : IDisposable
 
         // Matrix uses 1x1 character cells, but we scale them up for visibility
         var pixelSize = Math.Max(1, (int)(_options.Scale * 4));
-        var image = new Image<Rgba32>(Math.Max(1, charWidth * pixelSize), Math.Max(1, charHeight * pixelSize));
-        image.Mutate(ctx => ctx.Fill(_options.BackgroundColor));
+        var image = new PixelImage(Math.Max(1, charWidth * pixelSize), Math.Max(1, charHeight * pixelSize));
+        image.Clear(_options.BackgroundColor);
 
         for (var lineY = 0; lineY < lines.Length; lineY++)
         {
@@ -774,7 +770,7 @@ public class GifWriter : IDisposable
                 // Draw filled pixel for this character
                 var px = x * pixelSize;
                 var py = lineY * pixelSize;
-                var color = ToRgba32(fgColor);
+                var color = fgColor;
 
                 for (var iy = 0; iy < pixelSize; iy++)
                 for (var ix = 0; ix < pixelSize; ix++)
@@ -789,9 +785,9 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Parse a line of Matrix output to extract characters and their colors.
     /// </summary>
-    private List<(char Character, Color FgColor)> ParseMatrixLine(string line)
+    private List<(char Character, Rgba32 FgColor)> ParseMatrixLine(string line)
     {
-        var result = new List<(char, Color)>();
+        var result = new List<(char, Rgba32)>();
         var currentFg = _options.ForegroundColor;
 
         foreach (Match match in AnsiOrCharRegex.Matches(line))
@@ -812,9 +808,9 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Parse a line of ColorBlock output to extract top/bottom colors for each cell.
     /// </summary>
-    private List<(Color Top, Color Bottom)> ParseColorBlockLine(string line)
+    private List<(Rgba32 Top, Rgba32 Bottom)> ParseColorBlockLine(string line)
     {
-        var result = new List<(Color, Color)>();
+        var result = new List<(Rgba32, Rgba32)>();
         var currentFg = _options.ForegroundColor;
         var currentBg = _options.BackgroundColor;
 
@@ -846,9 +842,9 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Parse a line of Braille output to extract braille characters and their colors.
     /// </summary>
-    private List<(char BrailleChar, Color FgColor)> ParseBrailleLine(string line)
+    private List<(char BrailleChar, Rgba32 FgColor)> ParseBrailleLine(string line)
     {
-        var result = new List<(char, Color)>();
+        var result = new List<(char, Rgba32)>();
         var currentFg = _options.ForegroundColor;
 
         foreach (Match match in AnsiOrCharRegex.Matches(line))
@@ -869,7 +865,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Parse ANSI codes for ColorBlock mode (handles both fg and bg).
     /// </summary>
-    private (Color Fg, Color Bg) ParseColorBlockCodes(string[] codes, Color currentFg, Color currentBg)
+    private (Rgba32 Fg, Rgba32 Bg) ParseColorBlockCodes(string[] codes, Rgba32 currentFg, Rgba32 currentBg)
     {
         for (var i = 0; i < codes.Length; i++)
         {
@@ -887,7 +883,7 @@ public class GifWriter : IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentFg = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentFg = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
 
@@ -898,7 +894,7 @@ public class GifWriter : IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentBg = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentBg = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
 
@@ -931,12 +927,6 @@ public class GifWriter : IDisposable
         dots[3, 0] = (pattern & 0x40) != 0;
         dots[3, 1] = (pattern & 0x80) != 0;
         return dots;
-    }
-
-    private static Rgba32 ToRgba32(Color color)
-    {
-        var pixel = color.ToPixel<Rgba32>();
-        return pixel;
     }
 
     /// <summary>
@@ -990,7 +980,7 @@ public class GifWriter : IDisposable
         var imageHeight = Math.Max(1, lineCount * charHeight + scaledPadding * 2);
 
         // Create the GIF
-        using var gif = new Image<Rgba32>(imageWidth, imageHeight);
+        var gif = new AnimationBuilder(imageWidth, imageHeight, _options.LoopCount);
 
         // Get font (scaled) - detect Japanese for Matrix mode
         var scaledFontSize = (int)(_options.FontSize * _options.Scale);
@@ -1005,10 +995,10 @@ public class GifWriter : IDisposable
             var lines = content.Split('\n');
 
             // Create frame image
-            using var frameImage = new Image<Rgba32>(imageWidth, imageHeight);
+            using var frameImage = new PixelImage(imageWidth, imageHeight);
 
             // Fill background
-            frameImage.Mutate(ctx => ctx.Fill(_options.BackgroundColor));
+            frameImage.Clear(_options.BackgroundColor);
 
             // Draw text with color support
             var y = scaledPadding;
@@ -1019,53 +1009,17 @@ public class GifWriter : IDisposable
             }
 
             // Add frame to GIF
-            if (i == 0)
-            {
-                // First frame - replace root frame pixels
-                frameImage.ProcessPixelRows(gif, (sourceAccessor, targetAccessor) =>
-                {
-                    for (var row = 0; row < sourceAccessor.Height; row++)
-                    {
-                        var sourceRow = sourceAccessor.GetRowSpan(row);
-                        var targetRow = targetAccessor.GetRowSpan(row);
-                        sourceRow.CopyTo(targetRow);
-                    }
-                });
-                gif.Frames.RootFrame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-            }
-            else
-            {
-                // Add subsequent frames
-                var frame = gif.Frames.AddFrame(frameImage.Frames.RootFrame);
-                frame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-            }
+            gif.Add(frameImage, delayMs);
         }
 
         // Configure GIF metadata
-        var gifMetadata = gif.Metadata.GetGifMetadata();
-        gifMetadata.RepeatCount = (ushort)_options.LoopCount;
-
-        // Save with optimized encoding
-        var encoder = new GifEncoder
-        {
-            ColorTableMode = GifColorTableMode.Local
-        };
-
-        // Use quantization to reduce file size
-        if (_options.MaxColors < 256)
-            gif.Mutate(ctx => ctx.Quantize(new OctreeQuantizer(
-                new QuantizerOptions
-                {
-                    MaxColors = Math.Clamp(_options.MaxColors, 2, 256)
-                })));
-
-        gif.SaveAsGif(outputPath, encoder);
+        gif.SaveGif(outputPath, _options.MaxColors);
     }
 
     /// <summary>
     ///     Draw a line with ANSI color support.
     /// </summary>
-    private void DrawColoredLine(Image<Rgba32> image, string line, int startX, int y, int charWidth, Font font)
+    private void DrawColoredLine(PixelImage image, string line, int startX, int y, int charWidth, Font font)
     {
         var segments = ParseAnsiColors(line);
         var x = startX;
@@ -1079,11 +1033,7 @@ public class GifWriter : IDisposable
             foreach (var c in text)
             {
                 var charStr = c.ToString();
-                image.Mutate(ctx => ctx.DrawText(
-                    charStr,
-                    font,
-                    color,
-                    new PointF(x, y)));
+                image.Draw(ctx => ctx.DrawText(charStr, new TextOptions(font) { Origin = new Vector2(x, y) }, color));
                 x += charWidth;
             }
         }
@@ -1094,9 +1044,9 @@ public class GifWriter : IDisposable
     ///     Handles all CSI sequences - only SGR codes ('m') affect color;
     ///     other sequences (cursor control, etc.) are silently stripped.
     /// </summary>
-    private List<(string Text, Color Color)> ParseAnsiColors(string text)
+    private List<(string Text, Rgba32 Color)> ParseAnsiColors(string text)
     {
-        var result = new List<(string Text, Color Color)>();
+        var result = new List<(string Text, Rgba32 Color)>();
         var currentColor = _options.ForegroundColor;
         var lastIndex = 0;
 
@@ -1135,7 +1085,7 @@ public class GifWriter : IDisposable
     /// <summary>
     ///     Parse ANSI SGR codes and return the resulting color.
     /// </summary>
-    private Color ParseAnsiCodes(string[] codes, Color currentColor)
+    private Rgba32 ParseAnsiCodes(string[] codes, Rgba32 currentColor)
     {
         if (codes.Length == 0) return _options.ForegroundColor;
 
@@ -1156,7 +1106,7 @@ public class GifWriter : IDisposable
                             int.TryParse(codes[i + 3], out var g) &&
                             int.TryParse(codes[i + 4], out var b))
                         {
-                            currentColor = Color.FromRgb((byte)r, (byte)g, (byte)b);
+                            currentColor = new Rgba32((byte)r, (byte)g, (byte)b, 255);
                             i += 4;
                         }
                     }
@@ -1183,39 +1133,39 @@ public class GifWriter : IDisposable
         return currentColor;
     }
 
-    private static Color GetStandardColor(int index)
+    private static Rgba32 GetStandardColor(int index)
     {
         return index switch
         {
-            0 => Color.FromRgb(0, 0, 0), // Black
-            1 => Color.FromRgb(170, 0, 0), // Red
-            2 => Color.FromRgb(0, 170, 0), // Green
-            3 => Color.FromRgb(170, 85, 0), // Yellow/Brown
-            4 => Color.FromRgb(0, 0, 170), // Blue
-            5 => Color.FromRgb(170, 0, 170), // Magenta
-            6 => Color.FromRgb(0, 170, 170), // Cyan
-            7 => Color.FromRgb(170, 170, 170), // White
-            _ => Color.White
+            0 => new Rgba32(0, 0, 0, 255), // Black
+            1 => new Rgba32(170, 0, 0, 255), // Red
+            2 => new Rgba32(0, 170, 0, 255), // Green
+            3 => new Rgba32(170, 85, 0, 255), // Yellow/Brown
+            4 => new Rgba32(0, 0, 170, 255), // Blue
+            5 => new Rgba32(170, 0, 170, 255), // Magenta
+            6 => new Rgba32(0, 170, 170, 255), // Cyan
+            7 => new Rgba32(170, 170, 170, 255), // White
+            _ => new Rgba32(255, 255, 255, 255)
         };
     }
 
-    private static Color GetBrightColor(int index)
+    private static Rgba32 GetBrightColor(int index)
     {
         return index switch
         {
-            0 => Color.FromRgb(85, 85, 85), // Bright Black
-            1 => Color.FromRgb(255, 85, 85), // Bright Red
-            2 => Color.FromRgb(85, 255, 85), // Bright Green
-            3 => Color.FromRgb(255, 255, 85), // Bright Yellow
-            4 => Color.FromRgb(85, 85, 255), // Bright Blue
-            5 => Color.FromRgb(255, 85, 255), // Bright Magenta
-            6 => Color.FromRgb(85, 255, 255), // Bright Cyan
-            7 => Color.FromRgb(255, 255, 255), // Bright White
-            _ => Color.White
+            0 => new Rgba32(85, 85, 85, 255), // Bright Black
+            1 => new Rgba32(255, 85, 85, 255), // Bright Red
+            2 => new Rgba32(85, 255, 85, 255), // Bright Green
+            3 => new Rgba32(255, 255, 85, 255), // Bright Yellow
+            4 => new Rgba32(85, 85, 255, 255), // Bright Blue
+            5 => new Rgba32(255, 85, 255, 255), // Bright Magenta
+            6 => new Rgba32(85, 255, 255, 255), // Bright Cyan
+            7 => new Rgba32(255, 255, 255, 255), // Bright White
+            _ => new Rgba32(255, 255, 255, 255)
         };
     }
 
-    private static Color Get256Color(int index)
+    private static Rgba32 Get256Color(int index)
     {
         if (index < 16) return index < 8 ? GetStandardColor(index) : GetBrightColor(index - 8);
 
@@ -1226,12 +1176,12 @@ public class GifWriter : IDisposable
             var r = index / 36 * 51;
             var g = index / 6 % 6 * 51;
             var b = index % 6 * 51;
-            return Color.FromRgb((byte)r, (byte)g, (byte)b);
+            return new Rgba32((byte)r, (byte)g, (byte)b, 255);
         }
 
         // 24 grayscale
         var gray = (index - 232) * 10 + 8;
-        return Color.FromRgb((byte)gray, (byte)gray, (byte)gray);
+        return new Rgba32((byte)gray, (byte)gray, (byte)gray, 255);
     }
 
     /// <summary>
@@ -1256,51 +1206,16 @@ public class GifWriter : IDisposable
         var width = firstImg.Width;
         var height = firstImg.Height;
 
-        using var gif = new Image<Rgba32>(width, height);
+        var gif = new AnimationBuilder(width, height, _options.LoopCount);
 
         for (var i = 0; i < finalFrames.Count; i++)
         {
             var (frameImg, delayMs) = finalFrames[i];
 
-            if (i == 0)
-            {
-                frameImg.ProcessPixelRows(gif, (src, tgt) =>
-                {
-                    for (var y = 0; y < src.Height; y++) src.GetRowSpan(y).CopyTo(tgt.GetRowSpan(y));
-                });
-                gif.Frames.RootFrame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-            }
-            else
-            {
-                // Resize if needed
-                var resized = frameImg;
-                if (frameImg.Width != width || frameImg.Height != height)
-                {
-                    resized = frameImg.Clone();
-                    resized.Mutate(x => x.Resize(width, height));
-                }
-
-                var frame = gif.Frames.AddFrame(resized.Frames.RootFrame);
-                frame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-
-                if (resized != frameImg)
-                    resized.Dispose();
-            }
+            gif.Add(frameImg, delayMs);
         }
 
-        var gifMetadata = gif.Metadata.GetGifMetadata();
-        gifMetadata.RepeatCount = (ushort)_options.LoopCount;
-
-        var encoder = new GifEncoder { ColorTableMode = GifColorTableMode.Local };
-
-        if (_options.MaxColors < 256)
-            gif.Mutate(ctx => ctx.Quantize(new OctreeQuantizer(
-                new QuantizerOptions
-                {
-                    MaxColors = Math.Clamp(_options.MaxColors, 2, 256)
-                })));
-
-        gif.SaveAsGif(outputPath, encoder);
+        gif.SaveGif(outputPath, _options.MaxColors);
     }
 
     /// <summary>
@@ -1367,7 +1282,7 @@ public class GifWriter : IDisposable
         var imageWidth = Math.Max(1, maxWidth * charWidth + scaledPadding * 2);
         var imageHeight = Math.Max(1, lineCount * charHeight + scaledPadding * 2);
 
-        using var gif = new Image<Rgba32>(imageWidth, imageHeight);
+        var gif = new AnimationBuilder(imageWidth, imageHeight, _options.LoopCount);
         var scaledFontSize = (int)(_options.FontSize * _options.Scale);
 
         // Detect if content contains Japanese/katakana characters and use appropriate font
@@ -1383,8 +1298,8 @@ public class GifWriter : IDisposable
             var (content, delayMs) = finalFrames[i];
             var lines = content.Split('\n');
 
-            using var frameImage = new Image<Rgba32>(imageWidth, imageHeight);
-            frameImage.Mutate(ctx => ctx.Fill(_options.BackgroundColor));
+            using var frameImage = new PixelImage(imageWidth, imageHeight);
+            frameImage.Clear(_options.BackgroundColor);
 
             var y = scaledPadding;
             foreach (var line in lines)
@@ -1393,37 +1308,12 @@ public class GifWriter : IDisposable
                 y += charHeight;
             }
 
-            if (i == 0)
-            {
-                frameImage.ProcessPixelRows(gif, (sourceAccessor, targetAccessor) =>
-                {
-                    for (var row = 0; row < sourceAccessor.Height; row++)
-                        sourceAccessor.GetRowSpan(row).CopyTo(targetAccessor.GetRowSpan(row));
-                });
-                gif.Frames.RootFrame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-            }
-            else
-            {
-                var frame = gif.Frames.AddFrame(frameImage.Frames.RootFrame);
-                frame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-            }
+            gif.Add(frameImage, delayMs);
 
             progress?.Report((double)(i + 1) / totalSteps);
         }
 
-        var gifMetadata = gif.Metadata.GetGifMetadata();
-        gifMetadata.RepeatCount = (ushort)_options.LoopCount;
-
-        if (_options.MaxColors < 256)
-            gif.Mutate(ctx => ctx.Quantize(new OctreeQuantizer(
-                new QuantizerOptions
-                {
-                    MaxColors = Math.Clamp(_options.MaxColors, 2, 256)
-                })));
-        progress?.Report((double)(finalFrames.Count + 1) / totalSteps);
-
-        var encoder = new GifEncoder { ColorTableMode = GifColorTableMode.Local };
-        gif.SaveAsGif(outputPath, encoder);
+        gif.SaveGif(outputPath, _options.MaxColors);
         progress?.Report(1.0);
     }
 
@@ -1444,53 +1334,19 @@ public class GifWriter : IDisposable
         var width = firstImg.Width;
         var height = firstImg.Height;
 
-        using var gif = new Image<Rgba32>(width, height);
+        var gif = new AnimationBuilder(width, height, _options.LoopCount);
         var totalSteps = finalFrames.Count + 2;
 
         for (var i = 0; i < finalFrames.Count; i++)
         {
             var (frameImg, delayMs) = finalFrames[i];
 
-            if (i == 0)
-            {
-                frameImg.ProcessPixelRows(gif, (src, tgt) =>
-                {
-                    for (var y = 0; y < src.Height; y++)
-                        src.GetRowSpan(y).CopyTo(tgt.GetRowSpan(y));
-                });
-                gif.Frames.RootFrame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-            }
-            else
-            {
-                var resized = frameImg;
-                if (frameImg.Width != width || frameImg.Height != height)
-                {
-                    resized = frameImg.Clone();
-                    resized.Mutate(x => x.Resize(width, height));
-                }
-
-                var frame = gif.Frames.AddFrame(resized.Frames.RootFrame);
-                frame.Metadata.GetGifMetadata().FrameDelay = delayMs / 10;
-
-                if (resized != frameImg) resized.Dispose();
-            }
+            gif.Add(frameImg, delayMs);
 
             progress?.Report((double)(i + 1) / totalSteps);
         }
 
-        var gifMetadata = gif.Metadata.GetGifMetadata();
-        gifMetadata.RepeatCount = (ushort)_options.LoopCount;
-
-        if (_options.MaxColors < 256)
-            gif.Mutate(ctx => ctx.Quantize(new OctreeQuantizer(
-                new QuantizerOptions
-                {
-                    MaxColors = Math.Clamp(_options.MaxColors, 2, 256)
-                })));
-        progress?.Report((double)(finalFrames.Count + 1) / totalSteps);
-
-        var encoder = new GifEncoder { ColorTableMode = GifColorTableMode.Local };
-        gif.SaveAsGif(outputPath, encoder);
+        gif.SaveGif(outputPath, _options.MaxColors);
         progress?.Report(1.0);
     }
 
@@ -1507,8 +1363,8 @@ public class GifWriter : IDisposable
                 return family.CreateFont(size);
 
             // Fall back to first available font
-            var fallback = SystemFonts.Families.FirstOrDefault();
-            if (fallback.Name != null) return fallback.CreateFont(size);
+            var fallback = SystemFonts.FamilyNames.Select(SystemFonts.Get).FirstOrDefault();
+            if (fallback != null) return fallback.CreateFont(size);
         }
         catch
         {
@@ -1560,8 +1416,8 @@ public class GifWriter : IDisposable
                     return family.CreateFont(size);
 
             // Fall back to first available font
-            var fallback = SystemFonts.Families.FirstOrDefault();
-            if (fallback.Name != null) return fallback.CreateFont(size);
+            var fallback = SystemFonts.FamilyNames.Select(SystemFonts.Get).FirstOrDefault();
+            if (fallback != null) return fallback.CreateFont(size);
         }
         catch
         {
@@ -1620,12 +1476,12 @@ public class GifWriterOptions
     /// <summary>
     ///     Foreground (text) color
     /// </summary>
-    public Color ForegroundColor { get; set; } = Color.White;
+    public Rgba32 ForegroundColor { get; set; } = new Rgba32(255, 255, 255, 255);
 
     /// <summary>
     ///     Background color
     /// </summary>
-    public Color BackgroundColor { get; set; } = Color.Black;
+    public Rgba32 BackgroundColor { get; set; } = new Rgba32(0, 0, 0, 255);
 
     /// <summary>
     ///     Padding around the text in pixels

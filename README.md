@@ -1,6 +1,6 @@
 # mostlylucid.consoleimage
 
-**Version 4.5** - High-quality ASCII art renderer for .NET 10 with SIMD-accelerated braille vectorization, live AI transcription, and temporal super-resolution.
+**7.0.0** · Render images, GIFs and video in a terminal. The CLI runs as a native executable. Building from source requires .NET 11.
 
 [![NuGet](https://img.shields.io/nuget/v/mostlylucid.consoleimage.svg)](https://www.nuget.org/packages/mostlylucid.consoleimage/)
 [![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](https://unlicense.org)
@@ -18,9 +18,24 @@
 - [Documentation](#documentation)
 - [Architecture](#architecture)
 - [Building from Source](#building-from-source)
-- [Braille Shape Vector Matching](#braille-shape-vector-matching-v45)
+- [Rendering quality](#rendering-quality)
 
 ## Quick Start
+
+Run `consoleimage` for the file prompt, `consoleimage --help` for common options or `consoleimage man` for the full reference. For bug reports, include `consoleimage --version` so the build revision is visible.
+
+### Homebrew
+
+The [scottgal tap](https://github.com/scottgal/homebrew-tap) targets Apple Silicon Macs and Linux on x64 and ARM64. Install it with
+
+```bash
+brew install scottgal/tap/consoleimage
+consoleimage tools
+```
+
+The formula installs FFmpeg and bundles the native Whisper runtime. The first transcription downloads the selected model. Look for `Load test: PASS` in the tool report.
+
+### Examples
 
 ```bash
 # Render an image to your terminal (braille mode by default!)
@@ -38,7 +53,7 @@ consoleimage ./photos
 # Play YouTube videos directly
 consoleimage "https://youtu.be/dQw4w9WgXcQ"
 
-# Live AI subtitles while watching (requires whisper variant)
+# Live AI subtitles while watching
 consoleimage movie.mp4 --subs whisper
 ```
 
@@ -48,8 +63,8 @@ That's it! Colors and animation are enabled by default. **Braille mode is now th
 
 - `~/` paths work even when quoted, and dash-prefixed filenames go after `--`
   (`consoleimage -w 120 -- -my-file.png`).
-- YouTube videos you've already played start instantly from the local cache;
-  first plays start after a single ~10-15s yt-dlp extraction.
+- YouTube downloads run in the background by default. Use `--cache` to finish downloading before playback. Completed videos can be replayed from either the short or full URL.
+- Set `CONSOLEIMAGE_MEDIA_CACHE` to choose where videos and subtitles are stored. Use `--no-cache` to bypass both or `--force-subs` to refresh subtitles.
 
 ## Zero Setup - Everything Downloads Automatically
 
@@ -61,20 +76,19 @@ ConsoleImage requires **zero manual setup** for common tasks. Dependencies are d
 | **yt-dlp**         | First YouTube URL         | ~10MB    | `~/.local/share/consoleimage/ytdlp/`  |
 | **Whisper Models** | First transcription       | 75MB-3GB | `~/.local/share/consoleimage/whisper/` |
 
+YouTube extraction uses yt-dlp with Deno or an installed Node.js fallback. See the [yt-dlp runtime guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS). For captions without video playback, use `consoleimage URL --transcript --subs yt -o captions.vtt`. Use `--subs auto` to fall back to local Whisper.
+
 ### Whisper Transcription (`--subs whisper`)
 
-Whisper AI transcription requires native libraries that are **only included in the `consoleimage-whisper` variant**. The default `consoleimage` download handles images, GIFs, videos, embedded subtitles, and YouTube subtitles  -  but does not include Whisper.
+Both NativeAOT builds support Whisper. The default executable downloads its CPU runtime on first use. The **`consoleimage-*-whisper`** archive includes the matching runtime. Keep its `runtimes` folder beside the executable.
 
-To use `--subs whisper`:
-1. Download the **`consoleimage-*-whisper`** archive from [Releases](https://github.com/scottgal/mostlylucid.consoleimage/releases)
-2. Extract and use in place of the default binary (same executable name, just includes native Whisper libraries alongside it)
-3. Whisper **models** auto-download on first use (~75MB-3GB depending on model size)
+The first transcription downloads the selected model. Set `CONSOLEIMAGE_WHISPER_CACHE` to choose a writable cache directory. Run `consoleimage tools` to see the paths and test the native libraries. Offline transcription needs FFmpeg, the runtime and a cached model.
 
 ```bash
-# Using the whisper variant - just works
 consoleimage movie.mp4 --subs whisper              # Auto-downloads base model (~142MB)
 consoleimage movie.mp4 --subs whisper -wm small     # Use small model (~466MB)
 consoleimage movie.mp4 --subs whisper -wm tiny      # Fastest, smallest (~75MB)
+consoleimage movie.mp4 --transcript -wm turbo      # Multilingual large-v3-turbo (~1.6 GB)
 ```
 
 > **Don't need Whisper?** Most subtitle workflows don't require it. Use `--subs auto` to automatically find embedded subtitles, external .srt/.vtt files, or YouTube captions  -  no Whisper needed.
@@ -268,7 +282,7 @@ Download from [GitHub Releases](https://github.com/scottgal/mostlylucid.consolei
 **Windows (PowerShell):**
 
 ```powershell
-$version = "4.5.0"  # Check releases for latest
+$version = "7.0.0"
 Invoke-WebRequest -Uri "https://github.com/scottgal/mostlylucid.consoleimage/releases/download/consoleimage-v$version/consoleimage-win-x64-whisper.zip" -OutFile "$env:TEMP\consoleimage.zip"
 Expand-Archive -Path "$env:TEMP\consoleimage.zip" -DestinationPath "$env:LOCALAPPDATA\consoleimage" -Force
 $env:PATH += ";$env:LOCALAPPDATA\consoleimage"
@@ -278,7 +292,7 @@ $env:PATH += ";$env:LOCALAPPDATA\consoleimage"
 **Linux / macOS:**
 
 ```bash
-VERSION="4.5.0"  # Check releases for latest
+VERSION="7.0.0"
 # Linux x64:
 curl -L "https://github.com/scottgal/mostlylucid.consoleimage/releases/download/consoleimage-v${VERSION}/consoleimage-linux-x64-whisper.tar.gz" | sudo tar -xz -C /usr/local/bin
 # macOS ARM64:
@@ -289,7 +303,7 @@ Verify: `consoleimage --version`
 
 ## Requirements
 
-- **.NET 10** runtime (or use standalone binaries)
+- **.NET 11** runtime (or use standalone binaries)
 - **Terminal with ANSI support** (Windows Terminal, iTerm2, any modern terminal)
 - **24-bit color** recommended for `--mode blocks` and `--mode braille`
 - **Unicode font** for braille mode (most terminals include this)
@@ -415,11 +429,47 @@ ConsoleImage.Benchmarks        # BenchmarkDotNet performance suite
 
 ## Building from Source
 
+Install the .NET 11 SDK.
+
 ```bash
 git clone https://github.com/scottgal/mostlylucid.consoleimage.git
-cd ConsoleImage
+cd mostlylucid.consoleimage
 dotnet build
+dotnet test --no-build
 dotnet run --project ConsoleImage -- path/to/image.jpg
+```
+
+### Testing media
+
+Run `pwsh ./generate-samples.ps1` with PowerShell 7 and FFmpeg to regenerate the gallery. The bundled portrait and landscape are the original demo inputs restored from Git history. Status examples use a synthetic test video unless you supply `-Video`. Use `-MediaDir` for the optional original GIFs and `-StarTrek` for the optional clip. Missing originals leave their existing gallery entries in place.
+
+```bash
+python3 scripts/check-cli.py ConsoleImage/bin/Debug/net11.0/consoleimage
+```
+
+Run the sample playback and video export checks with Python 3, FFmpeg and ffprobe on your path.
+The script generates landscape and portrait clips and accepts additional video paths after the CLI path.
+
+```bash
+python3 scripts/check-media.py ConsoleImage/bin/Debug/net11.0/consoleimage
+```
+
+On macOS or Linux, check Whisper and cache replay with a short English speech sample. The script uses a local substitute for yt-dlp to count download attempts.
+
+```bash
+python3 scripts/check-transcription.py ConsoleImage/bin/Debug/net11.0/consoleimage path/to/speech.mp4
+```
+
+On macOS, [measure ASCII fill and detail](docs/HOW-IT-WORKS.md#checking-ascii-shape-and-fill) and [check Braille brightness](docs/BRAILLE-RENDERING.md#measuring-tone-fidelity) with the font-based scripts.
+
+### Updating the Homebrew tap
+
+The release workflow attaches `consoleimage.rb` to the release. Copy it to `Formula/consoleimage.rb` in `scottgal/homebrew-tap`, test it and publish the tap update. To regenerate locally, put the three Unix Whisper archives from the same release under `artifacts/` and run
+
+```bash
+python3 scripts/homebrew-formula.py "$VERSION" artifacts "$(brew --repository scottgal/tap)/Formula/consoleimage.rb"
+brew reinstall scottgal/tap/consoleimage
+brew test scottgal/tap/consoleimage
 ```
 
 ### Publishing AOT Binary
@@ -432,57 +482,30 @@ dotnet publish ConsoleImage/ConsoleImage.csproj \
   -p:PublishAot=true
 ```
 
-## Braille Shape Vector Matching (v4.5)
+## Rendering quality
 
-The v4.5 braille renderer replaces simple brightness thresholding with **SIMD-accelerated shape vector matching** across all 256 Unicode braille patterns. This produces dramatically cleaner edges, better detail preservation, and more accurate representation of the source image.
+| Mode | Character selection |
+|---|---|
+| `--ascii` | Match coverage across six regions of each glyph. The shape and density control which character appears. |
+| `--braille` | Dither a 2×4 dot pattern and compensate for the gaps in the terminal font. |
+| `--dual` | Fit two colors and a Braille mask together. Enhance dot contrast where the source contains detail. |
+| `--mono` | Distribute brightness error between neighboring dots. No ANSI colors. |
+| `--blocks` | Assign one color to each half of the cell. |
 
-### How It Works
+GIF exports represent Braille as a grid of pixels. To compare actual letters and dot shapes, try the same input in your terminal.
 
-Each Unicode braille character encodes 8 dots in a 2x4 grid. The renderer treats each character as an **8-dimensional vector** where each component represents dot on/off state:
-
+```bash
+consoleimage samples/mountain.jpg --ascii -w 80
+consoleimage samples/mountain.jpg --braille -w 80 --gamma 1
+consoleimage samples/mountain.jpg --dual -w 80
 ```
-Braille dot layout:        Vector mapping:
-  ● ○     dot1 dot4        [1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]
-  ● ●     dot2 dot5         ↑              ↑
-  ○ ○     dot3 dot6         dot1=ON        dot4=OFF
-  ● ○     dot7 dot8
-  = U+28D5 (⣕)
-```
 
-**Sampling**: For each character cell, the renderer samples 8 dot positions using concentric ring sampling (center + 4 inner + 8 outer = 13 samples per dot, 104 total per cell). This captures smooth gradients more accurately than single-point sampling.
-
-**Matching**: The 8-float coverage vector is matched against all 256 pre-computed braille vectors using `Vector256<float>` SIMD instructions. With only 256 candidates, brute force with hardware acceleration outperforms any tree or graph-based search.
-
-**Caching**: A quantized cache maps each input to a 32-bit key (8 components x 4 bits), preventing redundant distance calculations for similar inputs. This also provides natural temporal stability for animations.
-
-### Performance
-
-Benchmarked on AMD Ryzen 9 9950X (.NET 10.0, AVX-512):
-
-| Operation | Time (per 1000 lookups) | Allocations |
-|-----------|------------------------|-------------|
-| Cached random vectors | 6.3 us | 0 B |
-| Brute force (no cache) | 6.2 us | 0 B |
-| Sparse vectors (edges) | 6.2 us | 0 B |
-
-The cache and brute force paths are essentially identical at 256 vectors -- SIMD is so fast that dictionary overhead cancels any caching benefit. Both paths are allocation-free.
-
-### ASCII Character Set Expansion
-
-The ASCII renderer also benefits from expanded shape matching. v4.5 uses all 95 printable ASCII characters by default, up from the original 70-character curated set. Shape vectors are cached to disk to avoid re-rendering fonts on startup.
-
-| Character Set | Chars | Cached Lookup (per 1000) | Brute Force (per 1000) |
-|---------------|-------|--------------------------|------------------------|
-| Classic (v4.1) | 70 | 6.1 us | 94.1 us |
-| Full (v4.5 default) | 95 | 6.0 us | 133.5 us |
-| Extended | 93 | 6.0 us | N/A |
-
-Cached lookups are character-count-independent (quantized cache hit). Brute force scales linearly but is only used on cache miss.
+See [how ASCII matching works](docs/HOW-IT-WORKS.md) and [how we evaluate Braille](docs/BRAILLE-RENDERING.md#measuring-tone-fidelity).
 
 ## Credits
 
 - Algorithm: [Alex Harri's ASCII Rendering article](https://alexharri.com/blog/ascii-rendering)
-- Image processing: [SixLabors.ImageSharp](https://sixlabors.com/products/imagesharp/)
+- Image processing: [OneImage and OneImage.Text](https://github.com/recursive-ai-oss/oneimage-csharp) · [API migration](docs/LIBRARY-API.md#migrating-image-callers)
 
 ## License
 

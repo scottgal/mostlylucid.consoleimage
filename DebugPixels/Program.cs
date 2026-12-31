@@ -1,12 +1,11 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OneImage;
+using ConsoleImage.Core;
 
 var imagePath = args.Length > 0 ? args[0] : @"E:\source\vectorascii\ConsoleImage\sami_flag.png";
 
 Console.WriteLine($"Loading: {imagePath}");
 
-using var image = Image.Load<Rgba32>(imagePath);
+using var image = PixelImage.Load(imagePath);
 Console.WriteLine($"Original Size: {image.Width}x{image.Height}");
 
 // Resize like braille renderer does (2x4 dots per char, 60 chars wide)
@@ -15,7 +14,7 @@ var charHeight = 30;
 var pixelWidth = charWidth * 2;
 var pixelHeight = charHeight * 4;
 
-using var resized = image.Clone(ctx => ctx.Resize(pixelWidth, pixelHeight));
+using var resized = image.Resized(pixelWidth, pixelHeight);
 Console.WriteLine($"Resized to: {resized.Width}x{resized.Height}");
 
 // Extract brightness and colors like BrailleRenderer.PrecomputePixelData

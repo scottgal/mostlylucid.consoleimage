@@ -4,8 +4,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using ConsoleImage.Core;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Benchmarks;
 
@@ -266,9 +265,9 @@ public static class SimpleBenchmark
         Console.WriteLine($"Medium (320x180): {sw.Elapsed.TotalMilliseconds / iterations:F2} ms/frame");
     }
 
-    private static Image<Rgba32> CreateTestImage(int width, int height)
+    private static PixelImage CreateTestImage(int width, int height)
     {
-        var image = new Image<Rgba32>(width, height);
+        var image = new PixelImage(width, height);
 
         image.ProcessPixelRows(accessor =>
         {

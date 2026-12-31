@@ -1,20 +1,19 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Core.Tests;
 
 public class AsciiRendererTests : IDisposable
 {
-    private readonly List<Image<Rgba32>> _disposableImages = new();
+    private readonly List<PixelImage> _disposableImages = new();
 
     public void Dispose()
     {
         foreach (var image in _disposableImages) image.Dispose();
     }
 
-    private Image<Rgba32> CreateTestImage(int width, int height, Rgba32 color)
+    private PixelImage CreateTestImage(int width, int height, Rgba32 color)
     {
-        var image = new Image<Rgba32>(width, height, color);
+        var image = new PixelImage(width, height, color);
         _disposableImages.Add(image);
         return image;
     }
@@ -44,7 +43,7 @@ public class AsciiRendererTests : IDisposable
     public void RenderImage_SolidWhite_ReturnsFrame()
     {
         using var renderer = new AsciiRenderer(new RenderOptions { MaxWidth = 20, MaxHeight = 10 });
-        var image = CreateTestImage(100, 100, Color.White);
+        var image = CreateTestImage(100, 100, new Rgba32(255, 255, 255, 255));
 
         var frame = renderer.RenderImage(image);
 
@@ -57,7 +56,7 @@ public class AsciiRendererTests : IDisposable
     public void RenderImage_SolidBlack_ReturnsFrame()
     {
         using var renderer = new AsciiRenderer(new RenderOptions { MaxWidth = 20, MaxHeight = 10 });
-        var image = CreateTestImage(100, 100, Color.Black);
+        var image = CreateTestImage(100, 100, new Rgba32(0, 0, 0, 255));
 
         var frame = renderer.RenderImage(image);
 
@@ -76,7 +75,7 @@ public class AsciiRendererTests : IDisposable
             UseColor = true
         });
 
-        var image = CreateTestImage(100, 100, Color.Red);
+        var image = CreateTestImage(100, 100, new Rgba32(255, 0, 0, 255));
         var frame = renderer.RenderImage(image);
 
         var colorOutput = frame.ToAnsiString();
@@ -93,7 +92,7 @@ public class AsciiRendererTests : IDisposable
             UseColor = false
         });
 
-        var image = CreateTestImage(100, 100, Color.Red);
+        var image = CreateTestImage(100, 100, new Rgba32(255, 0, 0, 255));
         var frame = renderer.RenderImage(image);
 
         var output = frame.ToString();
@@ -110,7 +109,7 @@ public class AsciiRendererTests : IDisposable
             CharacterAspectRatio = 0.5f
         });
 
-        var image = CreateTestImage(1000, 100, Color.Gray);
+        var image = CreateTestImage(1000, 100, new Rgba32(128, 128, 128, 255));
         var frame = renderer.RenderImage(image);
 
         Assert.True(frame.Width <= 40);
@@ -126,7 +125,7 @@ public class AsciiRendererTests : IDisposable
             CharacterAspectRatio = 0.5f
         });
 
-        var image = CreateTestImage(100, 1000, Color.Gray);
+        var image = CreateTestImage(100, 1000, new Rgba32(128, 128, 128, 255));
         var frame = renderer.RenderImage(image);
 
         Assert.True(frame.Height <= 20);
@@ -143,7 +142,7 @@ public class AsciiRendererTests : IDisposable
             MaxHeight = 50
         });
 
-        var image = CreateTestImage(100, 100, Color.Gray);
+        var image = CreateTestImage(100, 100, new Rgba32(128, 128, 128, 255));
         var frame = renderer.RenderImage(image);
 
         Assert.True(frame.Width <= 30);
@@ -170,7 +169,7 @@ public class AsciiRendererTests : IDisposable
             CharacterAspectRatio = aspectRatio
         });
 
-        var image = CreateTestImage(200, 200, Color.Gray);
+        var image = CreateTestImage(200, 200, new Rgba32(128, 128, 128, 255));
 
         var frame1 = renderer1.RenderImage(image);
         var frame2 = renderer2.RenderImage(image);
@@ -184,7 +183,7 @@ public class AsciiRendererTests : IDisposable
     public void AsciiFrame_ToString_ReturnsCharacters()
     {
         using var renderer = new AsciiRenderer(new RenderOptions { MaxWidth = 10, MaxHeight = 5 });
-        var image = CreateTestImage(50, 50, Color.Gray);
+        var image = CreateTestImage(50, 50, new Rgba32(128, 128, 128, 255));
 
         var frame = renderer.RenderImage(image);
         var output = frame.ToString();
@@ -203,7 +202,7 @@ public class AsciiRendererTests : IDisposable
             UseColor = true
         });
 
-        var image = CreateTestImage(50, 50, Color.Blue);
+        var image = CreateTestImage(50, 50, new Rgba32(0, 0, 255, 255));
 
         var frame = renderer.RenderImage(image);
         var colorOutput = frame.ToAnsiString();

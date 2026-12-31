@@ -113,10 +113,10 @@ AOT build scripts: `ConsoleImage/build-aot.ps1` (Windows), `ConsoleImage/build-a
 
 ## Dependencies
 
-- SixLabors.ImageSharp — image loading/processing
+- RecursiveAI.OneImage — image loading/processing
 - System.CommandLine — CLI parsing
 - System.Text.Json with source generation — AOT-compatible JSON
-- Targets .NET 10.0
+- Targets .NET 11.0
 
 ## Security
 

@@ -1,6 +1,19 @@
 # Library API
 
-.NET library API reference for `mostlylucid.consoleimage`.
+## Migrating image callers
+
+The image API now takes `ConsoleImage.Core.PixelImage`. Use `OneImage.Rgba32` with an explicit alpha byte and `OneImage.Rgb24` for RGB values. Recompile callers of the image and video APIs. File-based callers can continue using `RenderFile`.
+
+```csharp
+using ConsoleImage.Core;
+using OneImage;
+
+using var image = PixelImage.Load("photo.png");
+using var renderer = new BrailleRenderer(new RenderOptions { UseDualColor = true, Gamma = 1f });
+Console.WriteLine(renderer.RenderImage(image));
+```
+
+Use `new PixelImage(oneImage)` to wrap an immutable OneImage image and `image.ToImage()` to obtain a snapshot. `PixelImage.LoadPixelData(bytes, width, height)` accepts packed RGBA bytes. For animations, read `image.Frames[i].Delay` and use `image.CloneFrame(i)` for a disposable frame.
 
 **See also:** [README](../README.md) | [CLI Guide](CLI-GUIDE.md) | [JSON Format](JSON-FORMAT.md) | [Core Library README](../ConsoleImage.Core/README.md)
 
@@ -282,7 +295,7 @@ var frame = await ffmpeg.ExtractFrameAsync("movie.mp4", timestamp: 30.0, width: 
 // Stream frames (efficient pipe-based, no temp files)
 await foreach (var image in ffmpeg.StreamFramesAsync("movie.mp4", 320, 240, startTime: 10))
 {
-    // Process each frame as ImageSharp Image<Rgba32>
+    // Process each frame as ConsoleImage.Core.PixelImage
 }
 
 // Detect scene changes

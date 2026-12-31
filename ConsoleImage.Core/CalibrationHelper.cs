@@ -1,10 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Drawing;
-using SixLabors.ImageSharp.Drawing.Processing;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OneImage;
+using OneImage.Text;
+using System.Numerics;
 using Path = System.IO.Path;
 
 namespace ConsoleImage.Core;
@@ -34,8 +32,8 @@ public record CalibrationSettings
     /// <summary>Gamma correction for ColorBlocks mode</summary>
     public float BlocksGamma { get; init; } = 0.65f;
 
-    /// <summary>Gamma correction for Braille mode (brighter default to compensate for dot density)</summary>
-    public float BrailleGamma { get; init; } = 0.5f;
+    /// <summary>Gamma correction for Braille mode (paired with ordered dot coverage)</summary>
+    public float BrailleGamma { get; init; } = 0.65f;
 
     /// <summary>Get the character aspect ratio for a specific render mode</summary>
     public float GetAspectRatio(RenderMode mode)
@@ -64,7 +62,7 @@ public record CalibrationSettings
         // Return mode-specific default if gamma is 0 (unset - old calibration files without gamma)
         // System.Text.Json deserializes missing float properties as 0, not the init default
         if (gamma <= 0f)
-            return mode == RenderMode.Braille ? 0.5f : 0.65f;
+            return 0.65f;
         return gamma;
     }
 
@@ -153,23 +151,23 @@ public static class CalibrationHelper
     /// <summary>
     ///     Generate a calibration test image with a circle and crosshairs
     /// </summary>
-    public static Image<Rgba32> GenerateCalibrationImage(int size = 200)
+    public static PixelImage GenerateCalibrationImage(int size = 200)
     {
-        var image = new Image<Rgba32>(size, size, Color.Black);
+        var image = new PixelImage(size, size, new Rgba32(0, 0, 0, 255));
 
-        var center = new PointF(size / 2f, size / 2f);
+        var center = new Vector2(size / 2f, size / 2f);
         var radius = size * 0.4f;
         var strokeWidth = size * 0.05f;
 
-        image.Mutate(ctx =>
+        image.Draw(ctx =>
         {
             // Draw circle outline
-            ctx.Draw(Color.White, strokeWidth, new EllipsePolygon(center, radius));
+            ctx.DrawEllipse(OneImage.Drawing.Pen.Solid(new Rgba32(255, 255, 255, 255), strokeWidth), center.X, center.Y, radius, radius);
 
             // Draw crosshairs for additional reference
-            var penThin = new SolidPen(Color.Gray, 2);
-            ctx.DrawLine(penThin, new PointF(size / 2f, 0), new PointF(size / 2f, size));
-            ctx.DrawLine(penThin, new PointF(0, size / 2f), new PointF(size, size / 2f));
+            var penThin = OneImage.Drawing.Pen.Solid(new Rgba32(128, 128, 128, 255), 2);
+            ctx.DrawLine(penThin, new Vector2(size / 2f, 0), new Vector2(size / 2f, size));
+            ctx.DrawLine(penThin, new Vector2(0, size / 2f), new Vector2(size, size / 2f));
         });
 
         return image;
@@ -179,9 +177,9 @@ public static class CalibrationHelper
     ///     Generate a SMPTE-style color test card for terminal calibration.
     ///     Includes color bars, grayscale ramp, and PLUGE bars for gamma adjustment.
     /// </summary>
-    public static Image<Rgba32> GenerateColorCalibrationImage(int width = 320, int height = 240)
+    public static PixelImage GenerateColorCalibrationImage(int width = 320, int height = 240)
     {
-        var image = new Image<Rgba32>(width, height, Color.Black);
+        var image = new PixelImage(width, height, new Rgba32(0, 0, 0, 255));
 
         // SMPTE color bar layout (top 2/3)
         // 75% color bars: Gray, Yellow, Cyan, Green, Magenta, Red, Blue
@@ -343,26 +341,26 @@ public static class CalibrationHelper
         };
     }
 
-    private static string RenderMatrix(Image<Rgba32> image, RenderOptions opts)
+    private static string RenderMatrix(PixelImage image, RenderOptions opts)
     {
         using var renderer = new MatrixRenderer(opts);
         var frame = renderer.RenderImage(image);
         return frame.Content;
     }
 
-    private static string RenderBraille(Image<Rgba32> image, RenderOptions opts)
+    private static string RenderBraille(PixelImage image, RenderOptions opts)
     {
         using var renderer = new BrailleRenderer(opts);
         return renderer.RenderImage(image);
     }
 
-    private static string RenderColorBlocks(Image<Rgba32> image, RenderOptions opts)
+    private static string RenderColorBlocks(PixelImage image, RenderOptions opts)
     {
         using var renderer = new ColorBlockRenderer(opts);
         return renderer.RenderImage(image);
     }
 
-    private static string RenderAscii(Image<Rgba32> image, RenderOptions opts)
+    private static string RenderAscii(PixelImage image, RenderOptions opts)
     {
         using var renderer = new AsciiRenderer(opts);
         var frame = renderer.RenderImage(image);

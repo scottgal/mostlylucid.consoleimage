@@ -2,6 +2,7 @@
 # Generates animated GIFs showing different Matrix rendering modes
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
 
 # Sample images to use
 $sampleImages = @(
@@ -38,10 +39,10 @@ if (-not (Test-Path $outDir)) {
 }
 
 # CLI path
-$cli = "ConsoleImage/bin/Debug/net10.0/consoleimage.dll"
+$cli = "ConsoleImage/bin/Release/net11.0/consoleimage.dll"
 if (-not (Test-Path $cli)) {
     Write-Host "Building CLI..."
-    dotnet build ConsoleImage/ConsoleImage.csproj -c Debug
+    dotnet build ConsoleImage/ConsoleImage.csproj -c Release
 }
 
 Write-Host "Generating Matrix demos..."
@@ -50,47 +51,35 @@ Write-Host ""
 
 # Demo 1: Classic Green Matrix
 Write-Host "1. Classic Green Matrix..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_classic_green.gif" --gif-length 3 --matrix-color green
+dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_classic_green.gif" --gif-length 2 --gif-font-size 6 --gif-fps 10 --matrix-color green
 
 # Demo 2: Red Pill
 Write-Host "2. Red Pill Matrix..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_red_pill.gif" --gif-length 3 --matrix-color red
+dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_red_pill.gif" --gif-length 2 --gif-font-size 6 --gif-fps 10 --matrix-color red
 
 # Demo 3: Blue Pill
 Write-Host "3. Blue Pill Matrix..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_blue_pill.gif" --gif-length 3 --matrix-color blue
+dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_blue_pill.gif" --gif-length 2 --gif-font-size 6 --gif-fps 10 --matrix-color blue
 
 # Demo 4: Amber/Retro Terminal
 Write-Host "4. Amber Terminal..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_amber.gif" --gif-length 3 --matrix-color amber
+dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_amber.gif" --gif-length 2 --gif-font-size 6 --gif-fps 10 --matrix-color amber
 
 # Demo 5: Cyberpunk Purple
 Write-Host "5. Cyberpunk Purple..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_cyberpunk.gif" --gif-length 3 --matrix-color purple
+dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_cyberpunk.gif" --gif-length 2 --gif-font-size 6 --gif-fps 10 --matrix-color purple
 
 # Demo 6: Full Color (from source image)
 Write-Host "6. Full Color (from image)..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_full_color.gif" --gif-length 3 --matrix-fullcolor
-
-# Demo 7: Edge Detection / Image Reveal (rain collects on shoulders)
-Write-Host "7. Image Reveal (edge detection)..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_image_reveal.gif" --gif-length 3 --matrix-edge-detect --matrix-bright-persist
-
-# Demo 8: ASCII-only (no katakana)
-Write-Host "8. ASCII Only..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_ascii_only.gif" --gif-length 3 --matrix-ascii
+dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_full_color.gif" --gif-length 2 --gif-font-size 6 --gif-fps 10 --matrix-fullcolor
 
 # Demo 9: Binary rain
 Write-Host "9. Binary Rain..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_binary.gif" --gif-length 3 --matrix-alphabet "01"
+dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_binary.gif" --gif-length 2 --gif-font-size 6 --gif-fps 10 --matrix-alphabet "01"
 
 # Demo 10: Custom word
 Write-Host "10. Custom Word..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_custom.gif" --gif-length 3 --matrix-alphabet "MATRIX"
-
-# Demo 11: Edge Reveal + Full Color (best image visibility)
-Write-Host "11. Edge Reveal + Full Color..."
-dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_reveal_fullcolor.gif" --gif-length 3 --matrix-fullcolor --matrix-edge-detect --matrix-bright-persist
+dotnet $cli $testImage --matrix -w 60 -o "gif:$outDir/matrix_custom.gif" --gif-length 2 --gif-font-size 6 --gif-fps 10 --matrix-alphabet "MATRIX"
 
 Write-Host ""
 Write-Host "========================="

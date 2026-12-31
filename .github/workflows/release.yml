@@ -15,13 +15,42 @@ on:
         required: true
 
 env:
-  DOTNET_VERSION: '10.0.x'
+  DOTNET_VERSION: '11.0.x'
 
 jobs:
-  build:
+  version:
     # Only run if the triggering workflow succeeded
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
 
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      revision: ${{ steps.resolve.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - id: resolve
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="$REQUESTED_VERSION"
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            TAG=$(git tag --points-at HEAD -l 'consoleimage-v*' --sort=-v:refname | head -1)
+            VERSION=${TAG#consoleimage-v}
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "No release version for this commit. Run Release CLI Binaries with an explicit version."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
     strategy:
       matrix:
         include:
@@ -29,7 +58,7 @@ jobs:
             rid: win-x64
             artifact: consoleimage-win-x64
             ext: .exe
-          - os: windows-latest
+          - os: windows-11-arm
             rid: win-arm64
             artifact: consoleimage-win-arm64
             ext: .exe
@@ -51,6 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.version.outputs.revision }}
           fetch-depth: 0
 
       - name: Setup .NET
@@ -71,11 +101,8 @@ jobs:
       - name: Publish AOT - consoleimage (with Whisper runtime bundled)
         shell: bash
         run: |
-          # BundleWhisperRuntime=true automatically disables AOT in csproj
-          # (Whisper.net native library loading requires JIT, not AOT)
-          # The binary will include Whisper native libs and auto-download models on first use
           dotnet publish ConsoleImage/ConsoleImage.csproj \
-            -c Release \
+            -c Release -p:Version="$RELEASE_VERSION" \
             -r ${{ matrix.rid }} \
             --self-contained true \
             -p:BundleWhisperRuntime=true \
@@ -85,7 +112,7 @@ jobs:
         shell: bash
         run: |
           dotnet publish ConsoleImage.Mcp/ConsoleImage.Mcp.csproj \
-            -c Release \
+            -c Release -p:Version="$RELEASE_VERSION" \
             -r ${{ matrix.rid }} \
             --self-contained true \
             -p:PublishAot=true \
@@ -105,34 +132,24 @@ jobs:
           else
             cp ./publish/${{ matrix.artifact }}/consoleimage ./archive/${{ matrix.artifact }}/
             chmod +x ./archive/${{ matrix.artifact }}/consoleimage
+            ./archive/${{ matrix.artifact }}/consoleimage man --roff > ./archive/${{ matrix.artifact }}/consoleimage.1
+            test -s ./archive/${{ matrix.artifact }}/consoleimage.1
           fi
           cp README.md ./archive/${{ matrix.artifact }}/
           cp ConsoleImage/calibration.json ./archive/${{ matrix.artifact }}/ || true
 
           # === ConsoleImage CLI + Whisper (with native libs for transcription) ===
           mkdir -p ./archive/${{ matrix.artifact }}-whisper
-          if [ "${{ matrix.ext }}" == ".exe" ]; then
-            cp ./publish/${{ matrix.artifact }}/consoleimage.exe ./archive/${{ matrix.artifact }}-whisper/
-            # Copy Whisper native DLLs (whisper.dll, ggml-*.dll)
-            cp ./publish/${{ matrix.artifact }}/*.dll ./archive/${{ matrix.artifact }}-whisper/ 2>/dev/null || true
-          else
-            cp ./publish/${{ matrix.artifact }}/consoleimage ./archive/${{ matrix.artifact }}-whisper/
-            chmod +x ./archive/${{ matrix.artifact }}-whisper/consoleimage
-            # Copy Whisper native libraries (.so on Linux, .dylib on macOS)
-            cp ./publish/${{ matrix.artifact }}/*.so ./archive/${{ matrix.artifact }}-whisper/ 2>/dev/null || true
-            cp ./publish/${{ matrix.artifact }}/*.dylib ./archive/${{ matrix.artifact }}-whisper/ 2>/dev/null || true
-            cp ./publish/${{ matrix.artifact }}/*.metal ./archive/${{ matrix.artifact }}-whisper/ 2>/dev/null || true
-          fi
-          cp README.md ./archive/${{ matrix.artifact }}-whisper/
-          cp ConsoleImage/calibration.json ./archive/${{ matrix.artifact }}-whisper/ || true
+          cp -R ./archive/${{ matrix.artifact }}/. ./archive/${{ matrix.artifact }}-whisper/
+          cp -R ./publish/${{ matrix.artifact }}/runtimes ./archive/${{ matrix.artifact }}-whisper/
 
-          # Validate Whisper native libs were actually included
-          NATIVE_COUNT=$(find ./archive/${{ matrix.artifact }}-whisper -name "*.dll" -o -name "*.so" -o -name "*.dylib" 2>/dev/null | wc -l)
-          if [ "$NATIVE_COUNT" -lt 2 ]; then
-            echo "::warning::Whisper variant has only $NATIVE_COUNT native libs (expected 5+). Whisper may not work."
-          else
-            echo "Whisper variant: $NATIVE_COUNT native libraries bundled"
-          fi
+          actual=$(./archive/${{ matrix.artifact }}-whisper/consoleimage${{ matrix.ext }} --version | tr -d '\r')
+          test "${actual%%+*}" = "$RELEASE_VERSION"
+
+          # A clean cache prevents an installed runtime from masking broken archive contents.
+          export CONSOLEIMAGE_WHISPER_CACHE="$RUNNER_TEMP/whisper-check"
+          ./archive/${{ matrix.artifact }}-whisper/consoleimage${{ matrix.ext }} tools | tee whisper-check.log
+          grep -F "Load test: PASS" whisper-check.log
 
           # === ConsoleImage MCP Server ===
           mkdir -p ./archive/${{ matrix.artifact }}-mcp
@@ -157,11 +174,11 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cd archive/${{ matrix.artifact }}
-          tar -czvf ../${{ matrix.artifact }}.tar.gz *
+          tar -czvf ../${{ matrix.artifact }}.tar.gz ./*
           cd ../${{ matrix.artifact }}-whisper
-          tar -czvf ../${{ matrix.artifact }}-whisper.tar.gz *
+          tar -czvf ../${{ matrix.artifact }}-whisper.tar.gz ./*
           cd ../${{ matrix.artifact }}-mcp
-          tar -czvf ../${{ matrix.artifact }}-mcp.tar.gz *
+          tar -czvf ../${{ matrix.artifact }}-mcp.tar.gz ./*
 
       - name: Upload artifact - CLI
         uses: actions/upload-artifact@v7
@@ -182,7 +199,7 @@ jobs:
           path: archive/${{ matrix.artifact }}-mcp.*
 
   release:
-    needs: [ build ]
+    needs: [ version, build ]
     runs-on: ubuntu-latest
 
     permissions:
@@ -191,6 +208,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.version.outputs.revision }}
           fetch-depth: 0
 
       - name: Download all artifacts
@@ -201,29 +219,32 @@ jobs:
       - name: Display structure
         run: ls -R artifacts
 
-      - name: Determine version from tag
-        id: version
+      - name: Generate Homebrew formula
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-            echo "tag_name=consoleimage-v${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            # Get the latest consoleimage-v tag
-            TAG=$(git tag -l 'consoleimage-v*' --sort=-v:refname | head -1)
-            VERSION=${TAG#consoleimage-v}
-            echo "version=${VERSION}" >> $GITHUB_OUTPUT
-            echo "tag_name=${TAG}" >> $GITHUB_OUTPUT
-          fi
+          python3 scripts/homebrew-formula.py "$VERSION" artifacts artifacts/consoleimage.rb
+          ruby -c artifacts/consoleimage.rb
 
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.version.outputs.tag_name }}
-          name: ConsoleImage ${{ steps.version.outputs.version }}
+          tag_name: consoleimage-v${{ needs.version.outputs.version }}
+          target_commitish: ${{ needs.version.outputs.revision }}
+          name: ConsoleImage ${{ needs.version.outputs.version }}
           body: |
-            ## ConsoleImage Suite ${{ steps.version.outputs.version }}
+            ## ConsoleImage Suite ${{ needs.version.outputs.version }}
 
             **Unified CLI** for images, GIFs, videos, and document playback. High-quality ASCII art renderer using [Alex Harri's shape-matching algorithm](https://alexharri.com/blog/ascii-rendering).
+
+            ### What changed
+
+            - New ASCII shape matching, fill compensation for color Braille and stronger dual-color detail.
+            - More reliable YouTube downloads and reusable caption and transcription caches.
+            - Short help, a complete `consoleimage man` reference, and version information from the executable.
+            - Native .NET 11 builds. The bundled Whisper edition still needs a model on first use.
+
+            Install with `brew install scottgal/tap/consoleimage` on Apple Silicon or Linux.
 
             ### CLI Downloads
 
@@ -239,7 +260,7 @@ jobs:
             | Linux ARM64 | `consoleimage-linux-arm64.tar.gz` | `consoleimage-linux-arm64-whisper.tar.gz` | `consoleimage-linux-arm64-mcp.tar.gz` |
             | macOS ARM64 | `consoleimage-osx-arm64.tar.gz` | `consoleimage-osx-arm64-whisper.tar.gz` | `consoleimage-osx-arm64-mcp.tar.gz` |
 
-            > **Which one do I need?** The default `consoleimage` handles images, GIFs, videos, subtitles from files/embedded/YouTube, and document playback. Download the `whisper` variant if you want to generate subtitles from speech using local AI transcription (`--subs whisper`).
+            > **Which one do I need?** The default `consoleimage` handles images, GIFs, videos, subtitles from files/embedded/YouTube, and document playback. The default build downloads the Whisper runtime on first use. The `whisper` variant includes it for offline use with a cached model.
 
             ---
 
@@ -266,7 +287,7 @@ jobs:
             consoleimage movie.mkv --subs auto
             consoleimage movie.mp4 --subs movie.srt
 
-            # AI Transcription (requires whisper variant)
+            # AI transcription
             consoleimage movie.mp4 --subs whisper
 
             # Save to compressed document (.cidz)
@@ -311,9 +332,9 @@ jobs:
 
             ### NuGet Packages
             ```bash
-            dotnet add package mostlylucid.consoleimage --version ${{ steps.version.outputs.version }}
-            dotnet add package mostlylucid.consoleimage.video --version ${{ steps.version.outputs.version }}
-            dotnet add package mostlylucid.consoleimage.spectre --version ${{ steps.version.outputs.version }}
+            dotnet add package mostlylucid.consoleimage --version ${{ needs.version.outputs.version }}
+            dotnet add package mostlylucid.consoleimage.video --version ${{ needs.version.outputs.version }}
+            dotnet add package mostlylucid.consoleimage.spectre --version ${{ needs.version.outputs.version }}
             ```
 
             ### Features
@@ -324,6 +345,7 @@ jobs:
             - **Whisper variant**: Optional AI transcription with bundled native libraries
 
           files: |
+            artifacts/consoleimage.rb
             artifacts/**/*.zip
             artifacts/**/*.tar.gz
           generate_release_notes: true

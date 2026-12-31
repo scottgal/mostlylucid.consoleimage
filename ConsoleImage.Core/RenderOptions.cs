@@ -179,12 +179,12 @@ public class RenderOptions
     public bool EnableDithering { get; set; }
 
     /// <summary>
-    ///     Disable Atkinson dithering in braille mode.
+    ///     Disable serpentine Floyd-Steinberg dithering in braille mode.
     ///     When true, braille characters are selected by thresholding continuous brightness
     ///     directly  -  sharper edges but gradients may band.
-    ///     When false (default), Atkinson error-diffusion dithering is applied first
+    ///     When false (default), serpentine Floyd-Steinberg error-diffusion dithering is applied first
     ///     for smoother tonal transitions.
-    ///     Use --no-dither to enable.
+    ///     Dual-color cells fit their own local palette and do not use binary diffusion.
     /// </summary>
     public bool DisableBrailleDithering { get; set; }
 
@@ -199,10 +199,10 @@ public class RenderOptions
     ///     Brightness threshold for dark terminal optimization (0.0-1.0).
     ///     Pixels with brightness below this threshold will be rendered as plain spaces
     ///     without color codes, blending with the dark terminal background.
-    ///     Default: 0.05 (suppresses near-black pixels that would be invisible on dark terminals).
+    ///     Disabled by default to preserve near-black detail.
     ///     Set to null to disable, or increase (e.g. 0.1) for more aggressive suppression.
     /// </summary>
-    public float? DarkTerminalBrightnessThreshold { get; set; } = 0.05f;
+    public float? DarkTerminalBrightnessThreshold { get; set; }
 
     /// <summary>
     ///     Brightness threshold for light terminal optimization (0.0-1.0).
@@ -219,12 +219,14 @@ public class RenderOptions
     /// </summary>
     public bool EnableTemporalStability { get; set; }
 
+    public const int DefaultColorStabilityThreshold = 4;
+
     /// <summary>
     ///     Color stability threshold for de-jitter (0-255, per-channel delta).
     ///     If color change per channel is below this threshold, keep previous frame's color.
-    ///     Higher values = more stability, less accuracy. Default: 15
+    ///     Higher values = more stability, less accuracy. Default: 4
     /// </summary>
-    public int ColorStabilityThreshold { get; set; } = 15;
+    public int ColorStabilityThreshold { get; set; } = DefaultColorStabilityThreshold;
 
     /// <summary>
     ///     Character stability bias for de-jitter (0.0-1.0).

@@ -8,49 +8,35 @@ Technical deep-dive into the rendering algorithm and performance optimizations.
 
 ## The Shape-Matching Algorithm
 
-This library implements [Alex Harri's shape-matching approach](https://alexharri.com/blog/ascii-rendering) for converting images to ASCII art. Rather than mapping brightness to characters (the naive approach), it matches the **visual shape** of each image region to the closest-looking character.
+The ASCII renderer uses a six-component shape descriptor inspired by [Alex Harri’s ASCII rendering article](https://alexharri.com/blog/ascii-rendering).
 
-### 1. Character Analysis
+### 1. Measure the glyphs
 
-Each ASCII character is rendered and analyzed using **6 sampling circles in a 3x2 staggered grid**:
-
-```
-[0]  [1]  [2]   <- Top row (staggered vertically)
-[3]  [4]  [5]   <- Bottom row
-```
-
-Left circles are lowered, right circles are raised to minimize gaps while avoiding overlap. Each circle samples "ink coverage" to create a 6D shape vector.
-
-### 2. Normalization
-
-All character vectors are normalized by dividing by the maximum component value across ALL characters, ensuring comparable magnitudes.
-
-### 3. Image Sampling
-
-Input images are sampled the same way, creating shape vectors for each output cell.
-
-### 4. Contrast Enhancement
-
-**Global contrast** (power function):
+Draw each character in a tall cell with a shared baseline. Average the ink across six rectangular regions. Sampling the whole area catches thin strokes such as the underscore.
 
 ```
-value = (value / max)^power * max
+top left     top right
+middle left  middle right
+bottom left  bottom right
 ```
 
-This "crunches" lower values toward zero while preserving lighter areas.
+Normalize average ink to the densest glyph in the chosen set. Retain local differences around each glyph’s mean. Cache these vectors by resolved font, glyph set, raster size and format version.
 
-**Directional contrast** (10 external circles): External sampling circles reach outside each cell. For each internal component:
+### 2. Measure the source
 
-```
-maxValue = max(internal, external)
-result = applyContrast(maxValue)
-```
+Resample each output cell to 6×12 pixels and average six 3×4 regions. On dark terminals, bright pixels require more ink. On light terminals, dark pixels require more ink. Transparent pixels contribute no ink.
 
-This enhances edges where content meets empty space.
+### 3. Enhance contrast
 
-### 5. K-D Tree Matching
+For each region, a brighter neighbor supplies a normalization scale. This reduces weaker values at a boundary without copying the neighbor into the cell. Within a cell, the maximum component is preserved while lower values are reduced by the contrast power.
 
-Fast nearest-neighbor search in 6D space finds the character whose shape vector best matches each image cell. Results are cached for repeated lookups.
+### 4. Match the character
+
+Minimize squared distance to the cached glyph vectors. Quantized lookup keys use five bits per component. Directional edge characters use an absolute Sobel threshold and must belong to the requested alphabet. Smooth gradients stay on the shape-matching path.
+
+### 5. Set the foreground
+
+Average source colors weighted by visible ink. On dark terminals compensate for sparse glyphs by scaling color according to the inverse square root of relative glyph density. Limit the gain to preserve hue. `--no-color` leaves the character choices visible without ANSI foregrounds.
 
 ### 6. Animation Optimization
 
@@ -58,13 +44,29 @@ For GIFs, frame differencing computes only changed pixels between frames, using 
 
 ---
 
+## Checking ASCII shape and fill
+
+On macOS, use Swift, NumPy and FFmpeg to compare emitted text with the source. The script uses the bundled landscape and portrait by default and accepts other stills after the executable path.
+
+```bash
+python3 scripts/check-ascii.py path/to/consoleimage
+```
+
+For each font, normalize ink to the densest printable glyph. Compare average ink per cell with average source luma for fill correlation. Subtract the mean within each cell and compare the remaining six regional values for detail correlation. A perfectly uniform input has no measurable detail correlation.
+
+| Image | Fill correlation before | Fill correlation after | Detail correlation before | Detail correlation after |
+|---|---:|---:|---:|---:|
+| Mountain | −0.17 | 0.95 | 0.01 | 0.36 |
+| Portrait | −0.27 | 0.98 | 0.00 | 0.23 |
+
+These are 80-column, plain ASCII measurements with AppKit fonts on macOS. They compare two ConsoleImage builds. A high fill correlation can coexist with lost fine detail.
+
 ## Performance
 
 ### Computation
 
-- **SIMD optimized**: Uses `Vector128`/`Vector256`/`Vector512` for distance calculations
+- **SIMD optimized**: Uses `Vector128`/`Vector256` for distance calculations
 - **Parallel processing**: Multi-threaded rendering for ASCII, ColorBlock, and Braille modes
-- **Pre-computed trigonometry**: Circle sampling uses lookup tables (eliminates ~216 trig calls per cell)
 - **Caching**: Quantized vector lookups cached with 5-bit precision
 - **Optimized bounds checking**: Branchless `(uint)x < (uint)width` pattern
 

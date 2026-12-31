@@ -3,7 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Core;
 

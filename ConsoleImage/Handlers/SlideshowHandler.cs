@@ -9,8 +9,6 @@ using ConsoleImage.Core.Subtitles;
 using ConsoleImage.Video.Core;
 using Microsoft.Extensions.FileSystemGlobbing;
 using Microsoft.Extensions.FileSystemGlobbing.Abstractions;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 
 namespace ConsoleImage.Cli.Handlers;
 
@@ -205,7 +203,7 @@ public static class SlideshowHandler
                     continue;
                 }
 
-                using var image = await Image.LoadAsync<Rgba32>(file, ct);
+                using var image = await PixelImage.LoadAsync(file, ct);
 
                 // For animated GIFs, just use first frame
                 string content;
@@ -685,7 +683,7 @@ public static class SlideshowHandler
 
         if (ImageExtensions.Contains(ext) || GifExtensions.Contains(ext))
         {
-            using var image = await Image.LoadAsync<Rgba32>(file, ct);
+            using var image = await PixelImage.LoadAsync(file, ct);
 
             if (image.Frames.Count <= 1)
             {
@@ -798,7 +796,7 @@ public static class SlideshowHandler
         if (ImageExtensions.Contains(ext) || GifExtensions.Contains(ext))
         {
             // Check frame count to decide between static and animated display
-            using var probe = await Image.LoadAsync<Rgba32>(file, ct);
+            using var probe = await PixelImage.LoadAsync(file, ct);
             if (probe.Frames.Count > 1)
                 await DisplayGifAsync(file, renderOptions, options, contentStartLine, ct);
             else
@@ -818,7 +816,7 @@ public static class SlideshowHandler
     private static async Task DisplayImageAsync(string file, RenderOptions renderOptions, SlideshowOptions options,
         int contentStartLine, CancellationToken ct)
     {
-        using var image = await Image.LoadAsync<Rgba32>(file, ct);
+        using var image = await PixelImage.LoadAsync(file, ct);
         var output = RenderImage(image, renderOptions, options);
 
         // Atomic write: single Console.Write with sync + cursor hide to prevent any flash
@@ -826,7 +824,7 @@ public static class SlideshowHandler
         Console.Out.Flush();
     }
 
-    private static string RenderImage(Image<Rgba32> image, RenderOptions renderOptions, SlideshowOptions options)
+    private static string RenderImage(PixelImage image, RenderOptions renderOptions, SlideshowOptions options)
     {
         if (options.UseBraille)
         {
@@ -849,7 +847,7 @@ public static class SlideshowHandler
         int contentStartLine, CancellationToken ct)
     {
         // Load image once and reuse for both frame check and rendering
-        using var image = await Image.LoadAsync<Rgba32>(file, ct);
+        using var image = await PixelImage.LoadAsync(file, ct);
 
         if (image.Frames.Count <= 1)
         {
@@ -886,7 +884,7 @@ public static class SlideshowHandler
     }
 
     // Render GIF frames from already-loaded image to avoid double-loading
-    private static List<IAnimationFrame> RenderGifFrames(Image<Rgba32> image, BrailleRenderer renderer,
+    private static List<IAnimationFrame> RenderGifFrames(PixelImage image, BrailleRenderer renderer,
         RenderOptions options)
     {
         var frames = new List<IAnimationFrame>(image.Frames.Count);
@@ -897,7 +895,7 @@ public static class SlideshowHandler
             if (sampleRate > 1 && i % sampleRate != 0)
                 continue;
 
-            using var frameImage = image.Frames.CloneFrame(i);
+            using var frameImage = image.CloneFrame(i);
             var content = renderer.RenderImage(frameImage);
 
             var delayMs = FrameTiming.GetFrameDelayMs(image.Frames[i]);
@@ -909,7 +907,7 @@ public static class SlideshowHandler
         return frames;
     }
 
-    private static List<IAnimationFrame> RenderGifFrames(Image<Rgba32> image, ColorBlockRenderer renderer,
+    private static List<IAnimationFrame> RenderGifFrames(PixelImage image, ColorBlockRenderer renderer,
         RenderOptions options)
     {
         var frames = new List<IAnimationFrame>(image.Frames.Count);
@@ -920,7 +918,7 @@ public static class SlideshowHandler
             if (sampleRate > 1 && i % sampleRate != 0)
                 continue;
 
-            using var frameImage = image.Frames.CloneFrame(i);
+            using var frameImage = image.CloneFrame(i);
             var content = renderer.RenderImage(frameImage);
 
             var delayMs = FrameTiming.GetFrameDelayMs(image.Frames[i]);

@@ -1,34 +1,33 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using OneImage;
 
 namespace ConsoleImage.Core.Tests;
 
 public class FrameHasherTests : IDisposable
 {
-    private readonly List<Image<Rgba32>> _disposableImages = new();
+    private readonly List<PixelImage> _disposableImages = new();
 
     public void Dispose()
     {
         foreach (var image in _disposableImages) image.Dispose();
     }
 
-    private Image<Rgba32> CreateSolidImage(int width, int height, Rgba32 color)
+    private PixelImage CreateSolidImage(int width, int height, Rgba32 color)
     {
-        var image = new Image<Rgba32>(width, height, color);
+        var image = new PixelImage(width, height, color);
         _disposableImages.Add(image);
         return image;
     }
 
-    private Image<Rgba32> CreateGradientImage(int width, int height)
+    private PixelImage CreateGradientImage(int width, int height)
     {
-        var image = new Image<Rgba32>(width, height);
+        var image = new PixelImage(width, height);
         _disposableImages.Add(image);
 
         for (var y = 0; y < height; y++)
         for (var x = 0; x < width; x++)
         {
             var val = (byte)((x + y) * 255 / (width + height));
-            image[x, y] = new Rgba32(val, val, val);
+            image[x, y] = new Rgba32(val, val, val, 255);
         }
 
         return image;
@@ -37,8 +36,8 @@ public class FrameHasherTests : IDisposable
     [Fact]
     public void ComputeHash_ReturnsSameHash_ForIdenticalImages()
     {
-        var image1 = CreateSolidImage(100, 100, Color.Red);
-        var image2 = CreateSolidImage(100, 100, Color.Red);
+        var image1 = CreateSolidImage(100, 100, new Rgba32(255, 0, 0, 255));
+        var image2 = CreateSolidImage(100, 100, new Rgba32(255, 0, 0, 255));
 
         var hash1 = FrameHasher.ComputeHash(image1);
         var hash2 = FrameHasher.ComputeHash(image2);
@@ -51,7 +50,7 @@ public class FrameHasherTests : IDisposable
     {
         // Note: Solid color images (all white or all black) have same hash structure
         // because all pixels are equal to the average. Use gradient vs solid for real difference.
-        var image1 = CreateSolidImage(100, 100, Color.White);
+        var image1 = CreateSolidImage(100, 100, new Rgba32(255, 255, 255, 255));
         var image2 = CreateGradientImage(100, 100);
 
         var hash1 = FrameHasher.ComputeHash(image1);
@@ -64,7 +63,7 @@ public class FrameHasherTests : IDisposable
     [Fact]
     public void ComputeHashWithBrightness_ReturnsCorrectBrightness_ForWhiteImage()
     {
-        var image = CreateSolidImage(100, 100, Color.White);
+        var image = CreateSolidImage(100, 100, new Rgba32(255, 255, 255, 255));
 
         var (_, brightness) = FrameHasher.ComputeHashWithBrightness(image);
 
@@ -75,7 +74,7 @@ public class FrameHasherTests : IDisposable
     [Fact]
     public void ComputeHashWithBrightness_ReturnsCorrectBrightness_ForBlackImage()
     {
-        var image = CreateSolidImage(100, 100, Color.Black);
+        var image = CreateSolidImage(100, 100, new Rgba32(0, 0, 0, 255));
 
         var (_, brightness) = FrameHasher.ComputeHashWithBrightness(image);
 
@@ -119,8 +118,8 @@ public class FrameHasherTests : IDisposable
     [Fact]
     public void AreSimilar_ReturnsTrue_ForIdenticalImages()
     {
-        var image1 = CreateSolidImage(100, 100, Color.Blue);
-        var image2 = CreateSolidImage(100, 100, Color.Blue);
+        var image1 = CreateSolidImage(100, 100, new Rgba32(0, 0, 255, 255));
+        var image2 = CreateSolidImage(100, 100, new Rgba32(0, 0, 255, 255));
 
         var hash1 = FrameHasher.ComputeHash(image1);
         var hash2 = FrameHasher.ComputeHash(image2);
@@ -131,7 +130,7 @@ public class FrameHasherTests : IDisposable
     [Fact]
     public void AreSimilar_ReturnsFalse_ForVeryDifferentImages()
     {
-        var image1 = CreateSolidImage(100, 100, Color.White);
+        var image1 = CreateSolidImage(100, 100, new Rgba32(255, 255, 255, 255));
         var image2 = CreateGradientImage(100, 100);
 
         var hash1 = FrameHasher.ComputeHash(image1);
@@ -160,7 +159,7 @@ public class FrameHasherTests : IDisposable
     [Fact]
     public void QuickDifferenceScore_ReturnsZero_ForIdenticalImages()
     {
-        var image = CreateSolidImage(100, 100, Color.Green);
+        var image = CreateSolidImage(100, 100, new Rgba32(0, 128, 0, 255));
 
         var score = FrameHasher.QuickDifferenceScore(image, image);
 
@@ -170,8 +169,8 @@ public class FrameHasherTests : IDisposable
     [Fact]
     public void QuickDifferenceScore_ReturnsHighScore_ForVeryDifferentImages()
     {
-        var image1 = CreateSolidImage(100, 100, Color.White);
-        var image2 = CreateSolidImage(100, 100, Color.Black);
+        var image1 = CreateSolidImage(100, 100, new Rgba32(255, 255, 255, 255));
+        var image2 = CreateSolidImage(100, 100, new Rgba32(0, 0, 0, 255));
 
         var score = FrameHasher.QuickDifferenceScore(image1, image2);
 
@@ -182,8 +181,8 @@ public class FrameHasherTests : IDisposable
     [Fact]
     public void QuickDifferenceScore_HandlesSmallImages()
     {
-        var image1 = CreateSolidImage(2, 2, Color.Red);
-        var image2 = CreateSolidImage(2, 2, Color.Red);
+        var image1 = CreateSolidImage(2, 2, new Rgba32(255, 0, 0, 255));
+        var image2 = CreateSolidImage(2, 2, new Rgba32(255, 0, 0, 255));
 
         // Should not throw for images smaller than 4x4 sample grid
         var score = FrameHasher.QuickDifferenceScore(image1, image2);

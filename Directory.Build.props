@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- NuGet packages continue to use their own MinVer tags. -->
+    <MinVerMinimumMajorMinor>7.0</MinVerMinimumMajorMinor>
+    <VersionPrefix Condition="'$(MSBuildProjectName)' == 'ConsoleImage' or '$(MSBuildProjectName)' == 'ConsoleImage.Mcp'">7.0.0</VersionPrefix>
+  </PropertyGroup>
+</Project>

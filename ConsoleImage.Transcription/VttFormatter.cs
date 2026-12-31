@@ -49,8 +49,8 @@ public static class VttFormatter
 
     private static string FormatTimestamp(double seconds)
     {
-        var ts = TimeSpan.FromSeconds(seconds);
+        var ts = TimeSpan.FromMilliseconds(Math.Round(seconds * 1000));
         // VTT uses HH:MM:SS.mmm format (dot, not comma like SRT)
-        return $"{ts.Hours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds:D3}";
+        return $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds:D3}";
     }
 }

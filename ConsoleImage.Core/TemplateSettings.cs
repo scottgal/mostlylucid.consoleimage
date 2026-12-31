@@ -185,7 +185,7 @@ public static class TemplateHelper
             MaxHeight = 30,
             Braille = true,
             Contrast = 2.5f,
-            Gamma = 1.0f,
+            // Omit gamma so the selected mode and calibration supply its default.
             Speed = 1.0f,
             Loop = 0
         };

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using ConsoleImage.Core;
+using ConsoleImage.Core.Subtitles;
+using ConsoleImage.Cli.Utilities;
 using ConsoleImage.Transcription;
 using ConsoleImage.Video.Core;
 
@@ -33,6 +35,19 @@ public static class TranscriptionHandler
             }
         }
 
+        if (!opts.Force && (opts.CachedTrack ?? await TranscriptCache.ReadAsync(opts.CachePath, ct)) is { } cached)
+        {
+            if (!opts.Quiet) Console.Error.WriteLine($"Using cached transcription: {cached.SourceFile}");
+            var segments = TranscriptCache.Segments(cached).ToList();
+            if (opts.StreamToStdout)
+                foreach (var seg in segments)
+                    Console.WriteLine($"[{FormatTime(seg.StartTime)} --> {FormatTime(seg.EndTime)}] {seg.Text.Trim()}");
+            if (outputPath.EndsWith(".vtt", StringComparison.OrdinalIgnoreCase))
+                await VttFormatter.WriteAsync(outputPath, segments, opts.Diarize, ct);
+            else
+                await SrtFormatter.WriteAsync(outputPath, segments, opts.Diarize, ct);
+            return 0;
+        }
         return await GenerateSubtitlesAsync(opts, outputPath, ct);
     }
 
@@ -91,13 +106,9 @@ public static class TranscriptionHandler
             if (!quiet)
                 Console.Error.WriteLine();
 
-            // Check if we need to extract audio first
-            // URLs and video files need FFmpeg extraction - NAudio can't read URLs directly
-            var audioPath = opts.InputPath;
-            var tempAudioPath = (string?)null;
-            var needsExtraction = IsVideoFile(opts.InputPath) || IsUrl(opts.InputPath);
-
-            if (needsExtraction)
+            // Normalize every input through the resolved FFmpeg, including standalone audio.
+            var audioPath = Path.Combine(Path.GetTempPath(), $"consoleimage_audio_{Guid.NewGuid():N}.wav");
+            try
             {
                 if (!quiet)
                     Console.Error.WriteLine("Resolving FFmpeg...");
@@ -142,16 +153,11 @@ public static class TranscriptionHandler
 
                 if (!quiet)
                     Console.Error.WriteLine("Extracting audio...");
-                tempAudioPath = Path.Combine(Path.GetTempPath(), $"consoleimage_audio_{Guid.NewGuid():N}.wav");
-                await ExtractAudioAsync(ffmpegInputPath, tempAudioPath, opts.StartTime, opts.Duration,
+                await ExtractAudioAsync(ffmpegInputPath, audioPath, opts.StartTime, opts.Duration,
                     opts.EnhanceAudio, ffmpegPath, ct);
-                audioPath = tempAudioPath;
                 if (!quiet)
                     Console.Error.WriteLine("Audio extracted.");
-            }
 
-            try
-            {
                 // Streaming progress handler that outputs text as it's transcribed
                 var streamingProgress = new Progress<(int segments, double seconds, string status)>(p =>
                 {
@@ -162,6 +168,12 @@ public static class TranscriptionHandler
 
                 // Transcribe
                 var result = await whisper.TranscribeFileAsync(audioPath, streamingProgress, ct);
+
+                if (result.Segments.Count == 0)
+                    Console.Error.WriteLine("Whisper detected no speech in the selected range. Try a longer range or a larger model.");
+
+                if (result.Segments.Count > 0)
+                    await TranscriptCache.SaveAsync(opts.CachePath, result.Segments, opts.Diarize, ct);
 
                 // Stream output to stdout if requested
                 if (opts.StreamToStdout)
@@ -197,10 +209,10 @@ public static class TranscriptionHandler
             finally
             {
                 // Cleanup temp audio
-                if (tempAudioPath != null && File.Exists(tempAudioPath))
+                if (File.Exists(audioPath))
                     try
                     {
-                        File.Delete(tempAudioPath);
+                        File.Delete(audioPath);
                     }
                     catch
                     {
@@ -224,14 +236,6 @@ public static class TranscriptionHandler
     private static string FormatTime(TimeSpan ts)
     {
         return $"{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds:D3}";
-    }
-
-    private static bool IsVideoFile(string path)
-    {
-        // Don't check extension for URLs - they may not have one
-        if (IsUrl(path)) return false;
-        var ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext is ".mp4" or ".mkv" or ".avi" or ".mov" or ".webm" or ".m4v" or ".wmv" or ".flv";
     }
 
     private static bool IsUrl(string path)
@@ -323,6 +327,7 @@ public static class TranscriptionHandler
             var errorMsg = string.Join("\n", errorLines);
             if (string.IsNullOrEmpty(errorMsg))
                 errorMsg = "Unknown error (check FFmpeg output)";
+            if (isUrl) errorMsg = errorMsg.Replace(inputPath, "[stream URL]", StringComparison.Ordinal);
             throw new InvalidOperationException($"FFmpeg failed: {errorMsg}");
         }
 
@@ -342,6 +347,9 @@ public static class TranscriptionHandler
     {
         public string InputPath { get; set; } = "";
         public string? OutputPath { get; set; }
+        public string? CachePath { get; set; }
+        public bool Force { get; set; }
+        public SubtitleTrack? CachedTrack { get; set; }
         public string ModelSize { get; set; } = "base";
         public string Language { get; set; } = "en";
         public bool Diarize { get; set; }

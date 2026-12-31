@@ -7,7 +7,7 @@ on:
     branches: [ main, master ]
 
 env:
-  DOTNET_VERSION: '10.0.x'
+  DOTNET_VERSION: '11.0.x'
 
 jobs:
   build:
@@ -33,4 +33,3 @@ jobs:
 
       - name: Test
         run: dotnet test --no-build --configuration Release --verbosity normal
-        continue-on-error: true

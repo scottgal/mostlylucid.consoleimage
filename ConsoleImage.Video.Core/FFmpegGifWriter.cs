@@ -1,8 +1,5 @@
 using System.Diagnostics;
 using ConsoleImage.Core;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
 
 namespace ConsoleImage.Video.Core;
 
@@ -163,7 +160,7 @@ public sealed class FFmpegGifWriter : IAsyncDisposable, IDisposable
     ///     Add an image frame to the GIF.
     ///     The image will be written immediately to FFmpeg and can be disposed after this call.
     /// </summary>
-    public void AddFrame(Image<Rgba32> image)
+    public void AddFrame(PixelImage image)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(FFmpegGifWriter));
         if (_stdin == null) throw new InvalidOperationException("Call StartAsync before adding frames");
@@ -176,7 +173,7 @@ public sealed class FFmpegGifWriter : IAsyncDisposable, IDisposable
         if (image.Width != _width || image.Height != _height)
         {
             frameToWrite = image.Clone();
-            frameToWrite.Mutate(x => x.Resize(_width, _height));
+            frameToWrite.Resize(_width, _height);
             needsDispose = true;
         }
 
@@ -196,7 +193,7 @@ public sealed class FFmpegGifWriter : IAsyncDisposable, IDisposable
     /// <summary>
     ///     Add a frame asynchronously.
     /// </summary>
-    public async Task AddFrameAsync(Image<Rgba32> image, CancellationToken ct = default)
+    public async Task AddFrameAsync(PixelImage image, CancellationToken ct = default)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(FFmpegGifWriter));
         if (_stdin == null) throw new InvalidOperationException("Call StartAsync before adding frames");
@@ -208,7 +205,7 @@ public sealed class FFmpegGifWriter : IAsyncDisposable, IDisposable
         if (image.Width != _width || image.Height != _height)
         {
             frameToWrite = image.Clone();
-            frameToWrite.Mutate(x => x.Resize(_width, _height));
+            frameToWrite.Resize(_width, _height);
             needsDispose = true;
         }
 

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <LangVersion>latest</LangVersion>
@@ -22,8 +22,8 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Spectre.Console" Version="0.57.2"/>
-        <PackageReference Include="MinVer" Version="7.0.0" PrivateAssets="all"/>
+        <PackageReference Include="Spectre.Console" Version="0.58.0"/>
+        <PackageReference Include="MinVer" Version="8.0.0" PrivateAssets="all"/>
     </ItemGroup>
 
     <!-- Use ProjectReference for local dev, PackageReference for NuGet publishing -->

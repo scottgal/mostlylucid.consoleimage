@@ -45,7 +45,7 @@ case "$OS" in
         ;;
 esac
 
-OUTPUT_DIR="$SCRIPT_DIR/bin/Release/net10.0/$RID/publish"
+OUTPUT_DIR="$SCRIPT_DIR/bin/Release/net11.0/$RID/publish"
 
 echo "Platform: $OS $ARCH"
 echo "Target RID: $RID"
@@ -53,14 +53,12 @@ echo "Output: $OUTPUT_DIR"
 echo ""
 
 # Build with all AOT optimizations
-# BundleWhisperRuntime=false explicitly to prevent conflict (AOT + Whisper JIT loading are incompatible)
-# Whisper runtime will be auto-downloaded on first use instead
 dotnet publish "$SCRIPT_DIR/ConsoleImage.csproj" \
     -c Release \
     -r "$RID" \
     --self-contained true \
     -p:PublishAot=true \
-    -p:BundleWhisperRuntime=false \
+    -p:BundleWhisperRuntime="${BUNDLE_WHISPER_RUNTIME:-false}" \
     -p:OptimizationPreference=Size \
     -p:IlcOptimizationPreference=Size \
     -p:StripSymbols=true \

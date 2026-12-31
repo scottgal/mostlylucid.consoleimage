@@ -5,15 +5,9 @@ using ConsoleImage.Core;
 using PlayerConsoleHelper = ConsoleImage.Player.ConsoleHelper;
 using ConsoleImage.Core.Subtitles;
 using ConsoleImage.Video.Core;
-using SixLabors.Fonts;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Drawing.Processing;
-using SixLabors.ImageSharp.Formats.Gif;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.Formats.Webp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using OneImage;
+using OneImage.Text;
+using System.Numerics;
 
 namespace ConsoleImage.Cli.Handlers;
 
@@ -118,12 +112,32 @@ public static class VideoHandler
         if (opts.ShowInfo)
             return await ShowVideoInfo(ffmpeg, inputPath, ct);
 
+        if (opts.StartFrame.HasValue || opts.EndFrame.HasValue || opts.DurationFrames.HasValue)
+        {
+            var info = await ffmpeg.GetVideoInfoAsync(inputPath, ct);
+            if (info == null || info.FrameRate <= 0 || opts.StartFrame < 0 ||
+                opts.DurationFrames <= 0 || opts.EndFrame <= (opts.StartFrame ?? 0))
+            {
+                Console.Error.WriteLine("Invalid frame range or unavailable frame rate.");
+                return 1;
+            }
+            opts = opts with
+            {
+                Start = opts.StartFrame / info.FrameRate ?? opts.Start,
+                End = opts.EndFrame / info.FrameRate ?? opts.End,
+                Duration = opts.DurationFrames / info.FrameRate ?? opts.Duration
+            };
+        }
+
         // Calculate end time from duration if specified
         var end = opts.End;
         if (opts.Duration.HasValue && opts.Start.HasValue)
             end = opts.Start.Value + opts.Duration.Value;
         else if (opts.Duration.HasValue)
             end = opts.Duration.Value;
+
+        if (opts.OutputGif != null && opts.GifLength > 0)
+            end = Math.Min(end ?? double.MaxValue, (opts.Start ?? 0) + opts.GifLength.Value);
 
         // Raw mode requires output file
         if (opts.RawMode && opts.OutputGif == null)
@@ -325,9 +339,7 @@ public static class VideoHandler
         Console.WriteLine($"  Source: {videoInfo.Width}x{videoInfo.Height} @ {videoInfo.FrameRate:F2} fps");
         Console.WriteLine($"  Target: {targetWidth}x{targetHeight}, quality {opts.Quality}");
 
-        using var webpImage = new Image<Rgba32>(targetWidth, targetHeight);
-        var webpMeta = webpImage.Metadata.GetWebpMetadata();
-        webpMeta.RepeatCount = (ushort)(opts.Loop != 1 ? opts.Loop : 0);
+        var webpImage = new AnimationBuilder(targetWidth, targetHeight, (ushort)(opts.Loop != 1 ? opts.Loop : 0));
 
         var frameCount = 0;
 
@@ -342,19 +354,16 @@ public static class VideoHandler
                 break;
             }
 
-            webpImage.Frames.AddFrame(frameImage.Frames.RootFrame);
+            webpImage.Add(frameImage, (int)Math.Round(1000 / targetFps));
             frameImage.Dispose();
             frameCount++;
             Console.Write($"\rExtracting frame {frameCount}...");
         }
 
-        if (webpImage.Frames.Count > 1)
-            webpImage.Frames.RemoveFrame(0);
 
         Console.WriteLine($" Done! ({frameCount} frames)");
         Console.Write("Encoding WebP...");
-        var encoder = new WebpEncoder { Quality = opts.Quality, FileFormat = WebpFileFormatType.Lossy };
-        await webpImage.SaveAsWebpAsync(opts.OutputGif.FullName, encoder, ct);
+        webpImage.SaveWebP(opts.OutputGif.FullName, opts.Quality, ct);
         Console.WriteLine($" Saved to {opts.OutputGif.FullName}");
 
         return 0;
@@ -446,20 +455,19 @@ public static class VideoHandler
         return 0;
     }
 
-    private static async Task SaveImageAsync(Image<Rgba32> image, string path, string ext, int quality,
+    private static async Task SaveImageAsync(PixelImage image, string path, string ext, int quality,
         CancellationToken ct)
     {
         switch (ext)
         {
             case ".jpg" or ".jpeg":
-                await image.SaveAsJpegAsync(path, new JpegEncoder { Quality = quality }, ct);
+                await image.ToImage().SaveAsync(path, new SaveOptions { EncoderOptions = new JpegEncoderOptions { Quality = quality } }, ct);
                 break;
             case ".png":
-                await image.SaveAsPngAsync(path,
-                    new PngEncoder { CompressionLevel = PngCompressionLevel.BestCompression }, ct);
+                await image.SaveAsPngAsync(path, ct);
                 break;
             case ".bmp":
-                await image.SaveAsBmpAsync(path, ct);
+                await image.ToImage().SaveAsync(path, null, ct);
                 break;
             default:
                 await image.SaveAsPngAsync(path, ct);
@@ -558,9 +566,7 @@ public static class VideoHandler
         var targetFps = opts.Fps ?? 2.0;
         var rawDelayMs = (int)(1000.0 / targetFps);
 
-        using var rawGif = new Image<Rgba32>(targetWidth, targetHeight);
-        var gifMetaData = rawGif.Metadata.GetGifMetadata();
-        gifMetaData.RepeatCount = (ushort)(opts.Loop != 1 ? opts.Loop : 0);
+        var rawGif = new AnimationBuilder(targetWidth, targetHeight, (ushort)(opts.Loop != 1 ? opts.Loop : 0));
 
         var frameCount = 0;
         const double toleranceSeconds = 0.3; // Timing tolerance for subtitle lookup
@@ -586,22 +592,17 @@ public static class VideoHandler
                     if (entry != null) BurnSubtitleOntoImage(frameImage, entry.Text);
                 }
 
-                var gifFrameMetadata = frameImage.Frames.RootFrame.Metadata.GetGifMetadata();
-                gifFrameMetadata.FrameDelay = rawDelayMs / 10;
-                rawGif.Frames.AddFrame(frameImage.Frames.RootFrame);
+                rawGif.Add(frameImage, rawDelayMs);
                 frameImage.Dispose();
                 frameCount++;
             }
         }
 
-        if (rawGif.Frames.Count > 1)
-            rawGif.Frames.RemoveFrame(0);
 
         Console.WriteLine($" Done! ({frameCount} frames)");
 
         Console.Write("Saving GIF...");
-        var encoder = new GifEncoder { ColorTableMode = GifColorTableMode.Local };
-        await rawGif.SaveAsGifAsync(opts.OutputGif.FullName, encoder, ct);
+        rawGif.SaveGif(opts.OutputGif.FullName, ct: ct);
         Console.WriteLine($" Saved to {opts.OutputGif.FullName}");
 
         return 0;
@@ -611,7 +612,7 @@ public static class VideoHandler
         FFmpegService ffmpeg, string inputPath, FileInfo inputInfo, VideoInfo videoInfo,
         VideoHandlerOptions opts, double? end, CancellationToken ct)
     {
-        var renderMode = RenderHelpers.GetRenderMode(opts.UseBraille, opts.UseBlocks, false);
+        var renderMode = RenderHelpers.GetRenderMode(opts.UseBraille, opts.UseBlocks, opts.Matrix != null);
 
         var effectiveAspect = RenderHelpers.GetEffectiveAspectRatio(
             opts.CharAspect, opts.SavedCalibration, renderMode);
@@ -632,7 +633,8 @@ public static class VideoHandler
             Scale = opts.GifScale,
             MaxColors = Math.Clamp(opts.GifColors, 16, 256),
             LoopCount = gifLoopCount,
-            MaxLengthSeconds = opts.Duration ?? end - opts.Start
+            MaxFrames = opts.GifFrames,
+            MaxLengthSeconds = end - (opts.Start ?? 0)
         };
         using var gifWriter = new GifWriter(gifOptions);
 
@@ -663,7 +665,7 @@ public static class VideoHandler
         var effectiveDuration = effectiveEnd - effectiveStart;
         var estimatedTotalFrames = (int)(effectiveDuration * gifTargetFps / opts.FrameStepValue);
 
-        var statusRenderer = opts.ShowStatus ? new StatusLine(charWidth, !opts.NoColor) : null;
+        var statusRenderer = opts.ShowStatus ? new StatusLine(opts.StatusWidth ?? charWidth, !opts.NoColor) : null;
         var renderModeName = RenderHelpers.GetRenderModeName(renderMode);
 
         // Create subtitle renderer if subtitles are available
@@ -675,6 +677,7 @@ public static class VideoHandler
         var pixelModeNeedsOverlays = (opts.UseBraille || opts.UseBlocks) && (opts.ShowStatus || opts.Subtitles != null);
 
         var renderedCount = 0;
+        using var renderer = CreateStreamingRenderer(gifRenderOptions, opts);
         var gifStartTime = opts.Start ?? 0;
 
         await foreach (var frameImage in ffmpeg.StreamFramesAsync(
@@ -726,10 +729,9 @@ public static class VideoHandler
                 statusText = statusRenderer.Render(statusInfo);
             }
 
-            if (opts.UseBraille)
+            var content = RenderFrameContent(frameImage, renderer);
+            if (renderer is BrailleRenderer)
             {
-                using var renderer = new BrailleRenderer(gifRenderOptions);
-                var content = renderer.RenderImage(frameImage);
                 var frame = new BrailleFrame(content, frameDelayMs);
 
                 if (pixelModeNeedsOverlays)
@@ -744,10 +746,8 @@ public static class VideoHandler
                     gifWriter.AddBrailleFrame(frame, frameDelayMs);
                 }
             }
-            else if (opts.UseBlocks)
+            else if (renderer is ColorBlockRenderer)
             {
-                using var renderer = new ColorBlockRenderer(gifRenderOptions);
-                var content = renderer.RenderImage(frameImage);
                 var frame = new ColorBlockFrame(content, frameDelayMs);
 
                 if (pixelModeNeedsOverlays)
@@ -764,11 +764,7 @@ public static class VideoHandler
             }
             else
             {
-                using var renderer = new AsciiRenderer(gifRenderOptions);
-                var asciiFrame = renderer.RenderImage(frameImage);
-                var content = asciiFrame.ToAnsiString();
-
-                // For ASCII mode, append subtitle and status as text
+                // Append overlays to ASCII and Matrix frames.
                 if (!string.IsNullOrEmpty(subtitleText)) content += "\n" + subtitleText;
 
                 if (!string.IsNullOrEmpty(statusText)) content += "\n" + statusText;
@@ -778,6 +774,7 @@ public static class VideoHandler
 
             frameImage.Dispose();
             renderedCount++;
+            if (renderedCount >= opts.GifFrames) break;
             Console.Write($"\rRendering frames to GIF: {renderedCount}/{estimatedTotalFrames} processed");
         }
 
@@ -798,7 +795,7 @@ public static class VideoHandler
             return 1;
         }
 
-        var renderMode = RenderHelpers.GetRenderMode(opts.UseBraille, opts.UseBlocks, false);
+        var renderMode = RenderHelpers.GetRenderMode(opts.UseBraille, opts.UseBlocks, opts.Matrix != null);
 
         var effectiveAspect = RenderHelpers.GetEffectiveAspectRatio(
             opts.CharAspect, opts.SavedCalibration, renderMode);
@@ -859,7 +856,7 @@ public static class VideoHandler
 
         // Status renderer only - subtitles stored separately in document metadata
         var statusRenderer = opts.ShowStatus
-            ? new StatusLine(charWidth, !opts.NoColor)
+            ? new StatusLine(opts.StatusWidth ?? charWidth, !opts.NoColor)
             : null;
 
         // Calculate timing info
@@ -869,7 +866,7 @@ public static class VideoHandler
         var estimatedTotalFrames = (int)(effectiveDuration * jsonTargetFps / opts.FrameStepValue);
 
         // Create renderer once - reuse across all frames for efficiency
-        var (brailleRenderer, blockRenderer, asciiRenderer) = CreateStreamingRenderers(jsonRenderOptions, opts);
+        using var renderer = CreateStreamingRenderer(jsonRenderOptions, opts);
 
         try
         {
@@ -898,7 +895,7 @@ public static class VideoHandler
 
                     // Render frame content using reusable renderer (much faster for streaming)
                     var content =
-                        RenderFrameContentWithRenderer(frameImage, brailleRenderer, blockRenderer, asciiRenderer);
+                        RenderFrameContent(frameImage, renderer);
                     // Only add status line if requested - subtitles are stored separately
                     content = AppendOverlays(content, null, statusRenderer, opts,
                         inputPath, videoInfo, charWidth, charHeight, renderModeName,
@@ -919,7 +916,7 @@ public static class VideoHandler
                 tempPath,
                 30,
                 opts.Dejitter,
-                opts.ColorThreshold ?? 15,
+                opts.ColorThreshold ?? RenderOptions.DefaultColorStabilityThreshold,
                 ct);
 
             // Record subtitle metadata in document settings
@@ -943,10 +940,6 @@ public static class VideoHandler
         }
         finally
         {
-            // Dispose renderers (returns ArrayPool buffers)
-            brailleRenderer?.Dispose();
-            blockRenderer?.Dispose();
-            asciiRenderer?.Dispose();
 
             // Cleanup temp file
             if (File.Exists(tempPath))
@@ -995,7 +988,7 @@ public static class VideoHandler
 
         // Status renderer only - subtitles stored separately, not embedded in frames
         var statusRenderer = opts.ShowStatus
-            ? new StatusLine(charWidth, !opts.NoColor)
+            ? new StatusLine(opts.StatusWidth ?? charWidth, !opts.NoColor)
             : null;
 
         // Calculate timing info
@@ -1005,7 +998,7 @@ public static class VideoHandler
         var estimatedTotalFrames = (int)(effectiveDuration * jsonTargetFps / opts.FrameStepValue);
 
         // Create renderer once - reuse across all frames for efficiency
-        var (brailleRenderer, blockRenderer, asciiRenderer) = CreateStreamingRenderers(jsonRenderOptions, opts);
+        using var renderer = CreateStreamingRenderer(jsonRenderOptions, opts);
 
         try
         {
@@ -1025,7 +1018,7 @@ public static class VideoHandler
                 var currentTime = TimeSpan.FromSeconds(currentSeconds);
 
                 // Render frame content using reusable renderer (much faster for streaming)
-                var content = RenderFrameContentWithRenderer(frameImage, brailleRenderer, blockRenderer, asciiRenderer);
+                var content = RenderFrameContent(frameImage, renderer);
                 content = AppendOverlays(content, null, statusRenderer, opts,
                     inputPath, videoInfo, charWidth, charHeight, renderModeName,
                     streamRenderedCount + 1, estimatedTotalFrames, currentTime, effectiveDuration, jsonTargetFps);
@@ -1039,13 +1032,6 @@ public static class VideoHandler
         catch (OperationCanceledException)
         {
             Console.WriteLine($"\rRendering frames to JSON: stopped at frame {streamRenderedCount}");
-        }
-        finally
-        {
-            // Dispose renderers (returns ArrayPool buffers)
-            brailleRenderer?.Dispose();
-            blockRenderer?.Dispose();
-            asciiRenderer?.Dispose();
         }
 
         Console.Write("\rFinalizing JSON document...                    ");
@@ -1080,12 +1066,14 @@ public static class VideoHandler
                 _ => CharacterMap.ExtendedCharacterSet
             };
 
-        var renderMode = opts.UseBraille ? VideoRenderMode.Braille
+        var renderMode = opts.Matrix != null ? VideoRenderMode.Matrix
+            : opts.UseBraille ? VideoRenderMode.Braille
             : opts.UseBlocks ? VideoRenderMode.ColorBlocks
             : VideoRenderMode.Ascii;
 
         var coreRenderMode = renderMode switch
         {
+            VideoRenderMode.Matrix => RenderMode.Matrix,
             VideoRenderMode.Braille => RenderMode.Braille,
             VideoRenderMode.ColorBlocks => RenderMode.ColorBlocks,
             _ => RenderMode.Ascii
@@ -1120,6 +1108,7 @@ public static class VideoHandler
                 UseColor = !opts.NoColor,
                 UseGreyscaleAnsi = opts.UseGreyscaleAnsi,
                 ColorCount = opts.ColorCount,
+                ColorDepth = opts.ColorDepth,
                 Invert = !opts.NoInvert,
                 UseParallelProcessing = !opts.NoParallel,
                 EnableEdgeDetection = opts.EnableEdge,
@@ -1131,7 +1120,7 @@ public static class VideoHandler
                 DarkTerminalBrightnessThreshold = opts.DarkCutoff,
                 LightTerminalBrightnessThreshold = opts.LightCutoff,
                 EnableTemporalStability = opts.Dejitter,
-                ColorStabilityThreshold = opts.ColorThreshold ?? 15,
+                ColorStabilityThreshold = opts.ColorThreshold ?? RenderOptions.DefaultColorStabilityThreshold,
                 UseDualColor = opts.UseDualColor,
                 DualColorStrategy = opts.DualColorStrategy,
                 TerminalBackground = PlayerConsoleHelper.DetectTerminalBackground()
@@ -1150,6 +1139,7 @@ public static class VideoHandler
             UseAltScreen = !opts.NoAltScreen,
             UseHardwareAcceleration = !opts.NoHwAccel,
             RenderMode = renderMode,
+            Matrix = opts.Matrix,
             ShowStatus = opts.ShowStatus,
             SourceFileName = inputPath,
             Subtitles = opts.Subtitles,
@@ -1196,6 +1186,9 @@ public static class VideoHandler
             UseColor = !opts.NoColor,
             UseGreyscaleAnsi = opts.UseGreyscaleAnsi,
             ColorCount = opts.ColorCount,
+            ColorDepth = opts.ColorDepth,
+            CharacterSet = opts.Charset,
+            CharacterSetPreset = opts.Preset,
             Invert = !opts.NoInvert,
             UseParallelProcessing = !opts.NoParallel,
             EnableEdgeDetection = opts.EnableEdge,
@@ -1207,77 +1200,30 @@ public static class VideoHandler
             DarkTerminalBrightnessThreshold = opts.DarkCutoff,
             LightTerminalBrightnessThreshold = opts.LightCutoff,
             EnableTemporalStability = opts.Dejitter,
-            ColorStabilityThreshold = opts.ColorThreshold ?? 15,
+            ColorStabilityThreshold = opts.ColorThreshold ?? RenderOptions.DefaultColorStabilityThreshold,
             UseDualColor = opts.UseDualColor,
             DualColorStrategy = opts.DualColorStrategy,
             TerminalBackground = PlayerConsoleHelper.DetectTerminalBackground()
         };
     }
 
-    /// <summary>
-    ///     Render a frame to string content based on render mode.
-    ///     Creates a new renderer per call - use the overload with pre-created renderer for streaming.
-    /// </summary>
-    private static string RenderFrameContent(
-        Image<Rgba32> frameImage, RenderOptions renderOptions, VideoHandlerOptions opts)
+    // A single renderer per stream preserves temporal dithering and Matrix rain state.
+    private static IDisposable CreateStreamingRenderer(RenderOptions options, VideoHandlerOptions opts)
     {
-        if (opts.UseBraille)
-        {
-            using var renderer = new BrailleRenderer(renderOptions);
-            return renderer.RenderImage(frameImage);
-        }
-
-        if (opts.UseBlocks)
-        {
-            using var renderer = new ColorBlockRenderer(renderOptions);
-            return renderer.RenderImage(frameImage);
-        }
-
-        using var asciiRenderer = new AsciiRenderer(renderOptions);
-        var frame = asciiRenderer.RenderImage(frameImage);
-        return frame.ToAnsiString();
+        if (opts.Matrix != null) return new MatrixRenderer(options, opts.Matrix);
+        if (opts.UseBraille) return new BrailleRenderer(options);
+        if (opts.UseBlocks) return new ColorBlockRenderer(options);
+        return new AsciiRenderer(options);
     }
 
-    /// <summary>
-    ///     Render a frame using pre-created renderers (for streaming - reuses buffers).
-    ///     Pass the appropriate renderer based on mode.
-    /// </summary>
-    private static string RenderFrameContentWithRenderer(
-        Image<Rgba32> frameImage,
-        BrailleRenderer? brailleRenderer,
-        ColorBlockRenderer? blockRenderer,
-        AsciiRenderer? asciiRenderer)
+    private static string RenderFrameContent(PixelImage image, IDisposable renderer) => renderer switch
     {
-        if (brailleRenderer != null)
-            return brailleRenderer.RenderImage(frameImage);
-
-        if (blockRenderer != null)
-            return blockRenderer.RenderImage(frameImage);
-
-        if (asciiRenderer != null)
-        {
-            var frame = asciiRenderer.RenderImage(frameImage);
-            return frame.ToAnsiString();
-        }
-
-        throw new InvalidOperationException("No renderer provided");
-    }
-
-    /// <summary>
-    ///     Create appropriate renderers for video streaming.
-    ///     Returns disposable tuple - caller must dispose all non-null renderers.
-    /// </summary>
-    private static (BrailleRenderer? braille, ColorBlockRenderer? block, AsciiRenderer? ascii)
-        CreateStreamingRenderers(RenderOptions renderOptions, VideoHandlerOptions opts)
-    {
-        if (opts.UseBraille)
-            return (new BrailleRenderer(renderOptions), null, null);
-
-        if (opts.UseBlocks)
-            return (null, new ColorBlockRenderer(renderOptions), null);
-
-        return (null, null, new AsciiRenderer(renderOptions));
-    }
+        MatrixRenderer matrix => matrix.RenderImage(image).Content,
+        BrailleRenderer braille => braille.RenderImage(image),
+        ColorBlockRenderer blocks => blocks.RenderImage(image),
+        AsciiRenderer ascii => ascii.RenderImage(image).ToAnsiString(),
+        _ => throw new ArgumentException("Unknown video renderer.", nameof(renderer))
+    };
 
     /// <summary>
     ///     Append subtitle and status overlays to frame content.
@@ -1352,7 +1298,7 @@ public static class VideoHandler
     ///     Burn subtitle text onto an image frame.
     ///     Uses accessible sizing (approximately 5-8% of video height).
     /// </summary>
-    private static void BurnSubtitleOntoImage(Image<Rgba32> image, string subtitle)
+    private static void BurnSubtitleOntoImage(PixelImage image, string subtitle)
     {
         var lines = subtitle.Split('\n', StringSplitOptions.RemoveEmptyEntries).Take(2).ToArray();
         if (lines.Length == 0) return;
@@ -1360,12 +1306,12 @@ public static class VideoHandler
         FontFamily family;
         try
         {
-            var families = SystemFonts.Collection.Families;
-            family = families.FirstOrDefault(f =>
-                f.Name.Contains("Arial", StringComparison.OrdinalIgnoreCase) ||
-                f.Name.Contains("Sans", StringComparison.OrdinalIgnoreCase) ||
-                f.Name.Contains("Helvetica", StringComparison.OrdinalIgnoreCase));
-            family = family == default ? families.First() : family;
+            var families = SystemFonts.FamilyNames;
+            var name = families.FirstOrDefault(f =>
+                f.Contains("Arial", StringComparison.OrdinalIgnoreCase) ||
+                f.Contains("Sans", StringComparison.OrdinalIgnoreCase) ||
+                f.Contains("Helvetica", StringComparison.OrdinalIgnoreCase));
+            family = SystemFonts.Get(name ?? families[0]);
         }
         catch
         {
@@ -1389,7 +1335,7 @@ public static class VideoHandler
         for (var attempts = 0; attempts < 10 && fontSize >= 10; attempts++)
         {
             var testFont = family.CreateFont(fontSize, FontStyle.Bold);
-            var textSize = TextMeasurer.MeasureSize(longestLine, new TextOptions(testFont));
+            var textSize = TextMeasurer.MeasureBounds(longestLine, new TextOptions(testFont));
 
             if (textSize.Width <= maxTextWidth)
                 break;
@@ -1401,24 +1347,24 @@ public static class VideoHandler
 
         var font = family.CreateFont(fontSize, FontStyle.Bold);
 
-        var textColor = Color.White;
-        var outlineColor = Color.Black;
+        var textColor = new Rgba32(255, 255, 255, 255);
+        var outlineColor = new Rgba32(0, 0, 0, 255);
 
         var bottomMargin = image.Height / 20;
         var lineHeight = fontSize + 4;
         var startY = image.Height - bottomMargin - lines.Length * lineHeight;
 
-        image.Mutate(ctx =>
+        image.Draw(ctx =>
         {
             for (var i = 0; i < lines.Length; i++)
             {
                 var text = lines[i].Trim();
                 if (string.IsNullOrEmpty(text)) continue;
 
-                var textOptions = new RichTextOptions(font)
+                var textOptions = new TextOptions(font)
                 {
                     HorizontalAlignment = HorizontalAlignment.Center,
-                    Origin = new PointF(image.Width / 2f, startY + i * lineHeight)
+                    Origin = new Vector2(image.Width / 2f, startY + i * lineHeight)
                 };
 
                 // Draw outline
@@ -1428,16 +1374,16 @@ public static class VideoHandler
 
                 foreach (var (dx, dy) in offsets)
                 {
-                    var outlineOptions = new RichTextOptions(font)
+                    var outlineOptions = new TextOptions(font)
                     {
                         HorizontalAlignment = HorizontalAlignment.Center,
-                        Origin = new PointF(image.Width / 2f + dx, startY + i * lineHeight + dy)
+                        Origin = new Vector2(image.Width / 2f + dx, startY + i * lineHeight + dy)
                     };
-                    ctx.DrawText(outlineOptions, text, outlineColor);
+                    ctx.DrawText(text, outlineOptions, outlineColor);
                 }
 
                 // Draw main text
-                ctx.DrawText(textOptions, text, textColor);
+                ctx.DrawText(text, textOptions, textColor);
             }
         });
     }
@@ -1446,7 +1392,7 @@ public static class VideoHandler
 /// <summary>
 ///     Options for video handling.
 /// </summary>
-public class VideoHandlerOptions
+public record VideoHandlerOptions
 {
     // Input/Output
     public FileInfo? OutputGif { get; init; }
@@ -1461,6 +1407,10 @@ public class VideoHandlerOptions
     public int MaxHeight { get; init; }
 
     // Time range
+    public int? StartFrame { get; init; }
+    public int? EndFrame { get; init; }
+    public int? DurationFrames { get; init; }
+    public ColorDepth ColorDepth { get; init; }
     public double? Start { get; init; }
     public double? End { get; init; }
     public double? Duration { get; init; }
@@ -1480,6 +1430,7 @@ public class VideoHandlerOptions
 
     // Render modes
     public bool UseBlocks { get; init; }
+    public MatrixOptions? Matrix { get; init; }
     public bool UseBraille { get; init; }
 
     // Color/rendering

@@ -111,6 +111,11 @@ public class VideoRenderOptions
     public VideoRenderMode RenderMode { get; set; } = VideoRenderMode.Ascii;
 
     /// <summary>
+    ///     Rain settings used in Matrix mode.
+    /// </summary>
+    public MatrixOptions? Matrix { get; set; }
+
+    /// <summary>
     ///     Scene change detection threshold (0.0-1.0).
     ///     Used for scene-aware sampling. Lower = more sensitive.
     /// </summary>
@@ -254,6 +259,7 @@ public class VideoRenderOptions
             UseAltScreen = UseAltScreen,
             UseHardwareAcceleration = UseHardwareAcceleration,
             RenderMode = RenderMode,
+            Matrix = Matrix?.Clone(),
             SceneThreshold = SceneThreshold,
             ShowStatus = ShowStatus,
             SourceFileName = SourceFileName,
@@ -312,5 +318,8 @@ public enum VideoRenderMode
     /// <summary>
     ///     Braille characters (highest resolution, 2x4 dots per cell).
     /// </summary>
-    Braille
+    Braille,
+
+    /// <summary>Animated digital rain over the source video.</summary>
+    Matrix
 }

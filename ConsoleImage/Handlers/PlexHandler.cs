@@ -303,7 +303,7 @@ public static class PlexHandler
                 UseParallelProcessing = true
             };
 
-            using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgba32>(ms);
+            using var image = PixelImage.Load(ms);
 
             using var renderer = new ColorBlockRenderer(opts);
             Console.WriteLine(renderer.RenderImage(image));
