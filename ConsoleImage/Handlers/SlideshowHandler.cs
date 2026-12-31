@@ -24,7 +24,7 @@ public record SlideshowOptions
     public bool SortDesc { get; init; } = true; // Default: descending (newest first)
     public float VideoPreview { get; init; } // 0 = play full video (default)
     public bool GifLoop { get; init; }
-    public bool HideStatus { get; init; } // Hide the status line below content
+    public bool HideStatus { get; init; } // Hide both the filename header and the status line
 
     // Output options
     public string? OutputPath { get; init; } // Output to GIF file
@@ -391,14 +391,13 @@ public static class SlideshowHandler
                 Console.Write("\x1b[H"); // Home position
                 Console.Write("\x1b[2J"); // Clear screen
 
-                // Content starts at line 2 (line 1 reserved for filename header)
-                var contentStartLine = 2;
-
-                // Render filename header at row 1
-                var headerWidth = Math.Max(renderOptions.MaxWidth, 30);
-                var headerText = FormatFilenameHeader(fileName, currentIndex + 1, fileCount, headerWidth);
-                Console.Write("\x1b[1;1H"); // Position at row 1
-                Console.Write(headerText);
+                var contentStartLine = options.HideStatus ? 1 : 2;
+                if (!options.HideStatus)
+                {
+                    var headerWidth = Math.Max(renderOptions.MaxWidth, 30);
+                    Console.Write("\x1b[1;1H");
+                    Console.Write(FormatFilenameHeader(fileName, currentIndex + 1, fileCount, headerWidth));
+                }
                 Console.Write("\x1b[?2026l"); // End sync
 
                 // Check cache first for instant display
@@ -805,7 +804,7 @@ public static class SlideshowHandler
         }
 
         if (VideoExtensions.Contains(ext))
-            return await DisplayVideoAsync(file, options, ct);
+            return await DisplayVideoAsync(file, options, contentStartLine, ct);
 
         if (DocumentExtensions.Contains(ext))
             await DisplayDocumentAsync(file, options.GifLoop, ct);
@@ -934,7 +933,8 @@ public static class SlideshowHandler
     ///     Display a video file, returning navigation direction from the player
     ///     (0 = none, -1 = previous, +1 = next).
     /// </summary>
-    private static async Task<int> DisplayVideoAsync(string file, SlideshowOptions options, CancellationToken ct)
+    private static async Task<int> DisplayVideoAsync(string file, SlideshowOptions options, int contentStartLine,
+        CancellationToken ct)
     {
         if (!FFmpegProvider.IsAvailable())
         {
@@ -957,7 +957,7 @@ public static class SlideshowHandler
                 SpeedMultiplier = options.Speed,
                 UseAltScreen = false,
                 Subtitles = subtitles,
-                ContentStartRow = 2, // Reserve row 1 for filename header
+                ContentStartRow = contentStartLine,
                 RenderMode = options.UseBraille ? VideoRenderMode.Braille
                     : options.UseBlocks ? VideoRenderMode.ColorBlocks
                     : VideoRenderMode.Ascii

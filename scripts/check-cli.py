@@ -42,6 +42,22 @@ with tempfile.TemporaryDirectory() as folder:
     for command in ("tools", "transcribe", "config", "plex"):
         assert "Usage:" in run(command, "--help")
 
+    # A manual slideshow waits for a key. Capture the first frame, including
+    # its cursor position, then stop the child without requiring a terminal.
+    for flag in ([], ["--hide-info"], ["--no-header"]):
+        with subprocess.Popen([cli, "*.jpg", "--slide-delay", "0", "-w", "32", *flag],
+                              cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as slide:
+            try:
+                slide.communicate(timeout=2)
+                raise AssertionError("Manual slideshow exited before receiving input")
+            except subprocess.TimeoutExpired:
+                slide.kill()
+                frame, errors = slide.communicate()
+        assert (b"[1/1]" in frame) == (not flag), (flag, frame[:120], errors[:120])
+        row = b"1" if flag else b"2"
+        assert b"\x1b[?25l\x1b[" + row + b";1H" in frame, (flag, frame[:120], errors[:120])
+
     # Test each documented spelling independently through the real parser.
     # --save-template exits before playback, network, or device operations.
     tested = set()
