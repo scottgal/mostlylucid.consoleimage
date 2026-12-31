@@ -8,11 +8,21 @@ name: Publish All NuGet Packages
 # 4. Build & release CLI binaries (consoleimage, consoleimage-mcp)
 
 on:
+  # Video and Transcription share this registered NuGet publisher.
+  workflow_run:
+    workflows: ["Publish NuGet"]
+    types: [completed]
+  push:
+    tags: ['consoleimage-video-v*.*.*', 'consoleimage-transcription-v*.*.*']
   workflow_dispatch:
     inputs:
       version:
         description: 'Version for ALL packages (e.g., 2.5.1)'
         required: true
+      extensions_only:
+        description: 'Publish only Video and Transcription from an existing ConsoleImage release tag'
+        type: boolean
+        default: false
 
 permissions:
   id-token: write
@@ -27,6 +37,7 @@ jobs:
   # STEP 0: Publish Player package (zero deps, must go first  -  Core depends on it)
   # ============================================
   publish-player:
+    if: github.event_name == 'workflow_dispatch' && !inputs.extensions_only
     runs-on: ubuntu-latest
     outputs:
       version: ${{ github.event.inputs.version }}
@@ -185,40 +196,56 @@ jobs:
         exit 1
 
   # ============================================
-  # STEP 2: Publish Video (depends on Core)
-  # ============================================
-  publish-video:
-    runs-on: ubuntu-latest
+  # Full builds use the Core job above. Tag releases use the exact revision
+  # that published Core, even if master has advanced during NuGet indexing.
+  publish-extensions:
     needs: [publish-core, wait-for-core]
+    if: >-
+      !cancelled() && (needs.wait-for-core.result == 'success' ||
+      inputs.extensions_only || github.event_name == 'push' ||
+      github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     steps:
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
+        ref: ${{ inputs.extensions_only && format('refs/tags/consoleimage-v{0}', inputs.version) || github.event.workflow_run.head_sha || github.sha }}
 
     - uses: actions/setup-dotnet@v5
       with:
         dotnet-version: '11.0.x'
 
-    - name: Create version tag for MinVer
+    - name: Pack extensions against the published Core version
+      env:
+        REQUESTED: ${{ inputs.version }}
       run: |
-        TAG="consoleimage-video-v${{ needs.publish-core.outputs.version }}"
-        if git rev-parse "$TAG" >/dev/null 2>&1; then
-          echo "Tag $TAG already exists, skipping creation"
+        projects=(ConsoleImage.Video.Core ConsoleImage.Transcription)
+        core="$REQUESTED"
+        case "$GITHUB_REF_NAME" in
+          consoleimage-video-v*) projects=(ConsoleImage.Video.Core) ;;
+          consoleimage-transcription-v*) projects=(ConsoleImage.Transcription) ;;
+        esac
+        if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          tag=$(git tag --merged HEAD -l 'consoleimage-v[0-9]*' --sort=-v:refname | head -1)
+          version=${GITHUB_REF_NAME##*-v}
         else
-          git tag "$TAG"
-          echo "Created tag $TAG"
+          tag=$(git tag --points-at HEAD -l 'consoleimage-v[0-9]*' --sort=-v:refname | head -1)
+          version="${REQUESTED:-${tag#consoleimage-v}}"
         fi
-
-    - name: Build & Pack Video.Core
-      run: |
-        dotnet restore ConsoleImage.Video.Core/ConsoleImage.Video.Core.csproj \
-          -p:UseNuGetDependency=true \
-          -p:CorePackageVersion=${{ needs.publish-core.outputs.version }}
-        dotnet pack ConsoleImage.Video.Core/ConsoleImage.Video.Core.csproj \
-          -c Release \
-          -o ./artifacts \
-          -p:UseNuGetDependency=true \
-          -p:CorePackageVersion=${{ needs.publish-core.outputs.version }}
+        core="${core:-${tag#consoleimage-v}}"
+        for value in "$core" "$version"; do
+          [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+        done
+        curl --fail --silent --show-error --retry 60 --retry-delay 30 --retry-all-errors \
+          -o /dev/null "https://api.nuget.org/v3-flatcontainer/mostlylucid.consoleimage/$core/mostlylucid.consoleimage.$core.nupkg"
+        for project in "${projects[@]}"; do
+          dotnet pack "$project" -c Release -o ./artifacts \
+            -p:UseNuGetDependency=true -p:CorePackageVersion="$core" -p:MinVerVersionOverride="$version"
+        done
 
     - name: NuGet Login (OIDC)
       id: nuget
@@ -226,58 +253,10 @@ jobs:
       with:
         user: 'mostlylucid'
 
-    - name: Publish Video.Core to NuGet.org
+    - name: Publish extensions to NuGet.org
       run: dotnet nuget push ./artifacts/*.nupkg --api-key ${{ steps.nuget.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
 
-    - name: Publish Video.Core to GitHub Packages
-      run: dotnet nuget push ./artifacts/*.nupkg --api-key ${{ secrets.GITHUB_TOKEN }} --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json --skip-duplicate
-
-  # ============================================
-  # STEP 3: Publish Transcription (depends on Core, parallel with Video/Spectre)
-  # ============================================
-  publish-transcription:
-    runs-on: ubuntu-latest
-    needs: [publish-core, wait-for-core]
-    steps:
-    - uses: actions/checkout@v7
-      with:
-        fetch-depth: 0
-
-    - uses: actions/setup-dotnet@v5
-      with:
-        dotnet-version: '11.0.x'
-
-    - name: Create version tag for MinVer
-      run: |
-        TAG="consoleimage-transcription-v${{ needs.publish-core.outputs.version }}"
-        if git rev-parse "$TAG" >/dev/null 2>&1; then
-          echo "Tag $TAG already exists, skipping creation"
-        else
-          git tag "$TAG"
-          echo "Created tag $TAG"
-        fi
-
-    - name: Build & Pack Transcription
-      run: |
-        dotnet restore ConsoleImage.Transcription/ConsoleImage.Transcription.csproj \
-          -p:UseNuGetDependency=true \
-          -p:CorePackageVersion=${{ needs.publish-core.outputs.version }}
-        dotnet pack ConsoleImage.Transcription/ConsoleImage.Transcription.csproj \
-          -c Release \
-          -o ./artifacts \
-          -p:UseNuGetDependency=true \
-          -p:CorePackageVersion=${{ needs.publish-core.outputs.version }}
-
-    - name: NuGet Login (OIDC)
-      id: nuget
-      uses: NuGet/login@v1
-      with:
-        user: 'mostlylucid'
-
-    - name: Publish Transcription to NuGet.org
-      run: dotnet nuget push ./artifacts/*.nupkg --api-key ${{ steps.nuget.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
-
-    - name: Publish Transcription to GitHub Packages
+    - name: Publish extensions to GitHub Packages
       run: dotnet nuget push ./artifacts/*.nupkg --api-key ${{ secrets.GITHUB_TOKEN }} --source https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json --skip-duplicate
 
   # ============================================
@@ -333,7 +312,7 @@ jobs:
   # ============================================
   wait-for-video:
     runs-on: ubuntu-latest
-    needs: [publish-core, publish-video]
+    needs: [publish-core, publish-extensions]
     steps:
     - name: Wait for Video package availability on NuGet
       run: |
@@ -401,7 +380,7 @@ jobs:
   # ============================================
   wait-for-transcription:
     runs-on: ubuntu-latest
-    needs: [publish-core, publish-transcription]
+    needs: [publish-core, publish-extensions]
     steps:
     - name: Wait for Transcription package availability on NuGet
       run: |
@@ -434,7 +413,7 @@ jobs:
   # STEP 5: Build ALL CLI binaries (AOT) for all platforms
   # ============================================
   build-cli:
-    needs: [publish-player, publish-core, publish-video, publish-transcription, wait-for-core, wait-for-video, wait-for-transcription]
+    needs: [publish-player, publish-core, publish-extensions, wait-for-core, wait-for-video, wait-for-transcription]
     strategy:
       matrix:
         include:
@@ -547,9 +526,9 @@ jobs:
       - name: Archive (Linux/macOS)
         if: runner.os != 'Windows'
         run: |
-          cd archive/consoleimage-${{ matrix.rid }} && tar -czvf ../consoleimage-${{ matrix.rid }}.tar.gz * && cd ..
-          cd consoleimage-${{ matrix.rid }}-whisper && tar -czvf ../consoleimage-${{ matrix.rid }}-whisper.tar.gz * && cd ..
-          cd consoleimage-mcp-${{ matrix.rid }} && tar -czvf ../consoleimage-mcp-${{ matrix.rid }}.tar.gz *
+          cd archive/consoleimage-${{ matrix.rid }} && tar -czvf ../consoleimage-${{ matrix.rid }}.tar.gz ./* && cd ..
+          cd consoleimage-${{ matrix.rid }}-whisper && tar -czvf ../consoleimage-${{ matrix.rid }}-whisper.tar.gz ./* && cd ..
+          cd consoleimage-mcp-${{ matrix.rid }} && tar -czvf ../consoleimage-mcp-${{ matrix.rid }}.tar.gz ./*
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -563,7 +542,7 @@ jobs:
   # STEP 5: Create GitHub Release with all CLI binaries
   # ============================================
   release:
-    needs: [publish-core, publish-video, publish-transcription, publish-spectre, publish-player, build-cli]
+    needs: [publish-core, publish-extensions, publish-spectre, publish-player, build-cli]
     runs-on: ubuntu-latest
 
     steps:
@@ -711,28 +690,30 @@ jobs:
   # ============================================
   summary:
     runs-on: ubuntu-latest
-    needs: [publish-core, publish-video, publish-transcription, publish-spectre, publish-player, build-cli, release]
-    if: always()
+    needs: [publish-core, publish-extensions, publish-spectre, publish-player, build-cli, release]
+    if: always() && github.event_name == 'workflow_dispatch' && !inputs.extensions_only
     steps:
     - name: Summary
       run: |
         VERSION="${{ needs.publish-core.outputs.version }}"
-        echo "## Published Packages (v${VERSION})" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "| Package | Version | NuGet |" >> $GITHUB_STEP_SUMMARY
-        echo "|---------|---------|-------|" >> $GITHUB_STEP_SUMMARY
-        echo "| mostlylucid.consoleimage | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage/${VERSION}) |" >> $GITHUB_STEP_SUMMARY
-        echo "| mostlylucid.consoleimage.player | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage.player/${VERSION}) |" >> $GITHUB_STEP_SUMMARY
-        echo "| mostlylucid.consoleimage.video | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage.video/${VERSION}) |" >> $GITHUB_STEP_SUMMARY
-        echo "| mostlylucid.consoleimage.transcription | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage.transcription/${VERSION}) |" >> $GITHUB_STEP_SUMMARY
-        echo "| mostlylucid.consoleimage.spectre | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage.spectre/${VERSION}) |" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "## CLI Releases" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "| CLI | Platforms |" >> $GITHUB_STEP_SUMMARY
-        echo "|-----|-----------|" >> $GITHUB_STEP_SUMMARY
-        echo "| consoleimage | win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64 |" >> $GITHUB_STEP_SUMMARY
-        echo "| consoleimage + whisper | win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64 |" >> $GITHUB_STEP_SUMMARY
-        echo "| consoleimage-mcp | win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64 |" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "[View Release](https://github.com/${{ github.repository }}/releases/tag/consoleimage-v${VERSION})" >> $GITHUB_STEP_SUMMARY
+        {
+          echo "## Published Packages (v${VERSION})"
+          echo ""
+          echo "| Package | Version | NuGet |"
+          echo "|---------|---------|-------|"
+          echo "| mostlylucid.consoleimage | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage/${VERSION}) |"
+          echo "| mostlylucid.consoleimage.player | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage.player/${VERSION}) |"
+          echo "| mostlylucid.consoleimage.video | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage.video/${VERSION}) |"
+          echo "| mostlylucid.consoleimage.transcription | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage.transcription/${VERSION}) |"
+          echo "| mostlylucid.consoleimage.spectre | ${VERSION} | [NuGet](https://www.nuget.org/packages/mostlylucid.consoleimage.spectre/${VERSION}) |"
+          echo ""
+          echo "## CLI Releases"
+          echo ""
+          echo "| CLI | Platforms |"
+          echo "|-----|-----------|"
+          echo "| consoleimage | win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64 |"
+          echo "| consoleimage + whisper | win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64 |"
+          echo "| consoleimage-mcp | win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64 |"
+          echo ""
+          echo "[View Release](https://github.com/${{ github.repository }}/releases/tag/consoleimage-v${VERSION})"
+        } >> "$GITHUB_STEP_SUMMARY"
